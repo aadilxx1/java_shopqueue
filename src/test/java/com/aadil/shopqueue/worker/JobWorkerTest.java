@@ -24,10 +24,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.web.client.RestClient;
 
-/** Runs a real worker against the real API and database, with short intervals so tests are fast. */
+/**
+ * Runs a real worker against the real API and database, with short intervals (and a
+ * 100ms retry backoff) so tests are fast.
+ */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@TestPropertySource(properties = {"shopqueue.retry.base-delay=100ms", "shopqueue.retry.max-delay=100ms"})
 class JobWorkerTest extends PostgresIntegrationTest {
 
     private static final Duration WAIT = Duration.ofSeconds(10);

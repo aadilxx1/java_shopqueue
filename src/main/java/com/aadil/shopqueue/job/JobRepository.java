@@ -70,18 +70,25 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
 
     /**
      * Goes back to PENDING while attempts remain, otherwise FAILED for good.
-     * Retries are immediate for now; backoff comes with the reliability work.
+     * A retry is pushed out by exponential backoff with jitter (see {@link RetryProperties}):
+     * {@code attempts} already counts the run that just failed, so the first retry waits
+     * {@code baseSeconds} (scaled 50–100%), the second twice that, and so on up to {@code maxSeconds}.
      */
     @Modifying
     @Query(value = """
             UPDATE jobs
             SET status = CASE WHEN attempts >= max_attempts THEN 'FAILED' ELSE 'PENDING' END,
-                run_at = CASE WHEN attempts >= max_attempts THEN run_at ELSE now() END,
+                run_at = CASE WHEN attempts >= max_attempts THEN run_at
+                              ELSE now() + make_interval(secs =>
+                                       least(:baseSeconds * power(2, attempts - 1), :maxSeconds)
+                                       * (0.5 + random() * 0.5))
+                         END,
                 last_error = left(:error, 4000),
                 locked_by = NULL, locked_at = NULL, heartbeat_at = NULL
             WHERE id = :id AND status = 'RUNNING' AND locked_by = :workerId
             """, nativeQuery = true)
-    int fail(@Param("id") UUID id, @Param("workerId") String workerId, @Param("error") String error);
+    int fail(@Param("id") UUID id, @Param("workerId") String workerId, @Param("error") String error,
+             @Param("baseSeconds") double baseSeconds, @Param("maxSeconds") double maxSeconds);
 
     @Modifying
     @Query(value = """
