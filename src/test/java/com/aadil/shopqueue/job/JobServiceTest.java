@@ -199,6 +199,8 @@ class JobServiceTest extends PostgresIntegrationTest {
         assertThat(job.status()).isEqualTo(JobStatus.PENDING);
         assertThat(job.lastError()).isEqualTo("payment gateway timeout");
         assertThat(job.lockedBy()).isNull();
+        assertThat(claim("worker-2", PAYMENT, 10)).as("backing off").isEmpty();
+        makeDue(id);
         assertThat(claim("worker-2", PAYMENT, 10)).extracting(JobResponse::id).containsExactly(id);
     }
 
@@ -208,6 +210,7 @@ class JobServiceTest extends PostgresIntegrationTest {
 
         claim("worker-1", PAYMENT, 1);
         service.fail(id, "worker-1", "timeout #1");
+        makeDue(id);
         claim("worker-1", PAYMENT, 1);
         service.fail(id, "worker-1", "card declined");
 
@@ -216,6 +219,50 @@ class JobServiceTest extends PostgresIntegrationTest {
         assertThat(job.attempts()).isEqualTo(2);
         assertThat(job.lastError()).isEqualTo("card declined");
         assertThat(claim("worker-1", PAYMENT, 10)).isEmpty();
+    }
+
+    @Test
+    void retryWaitsBaseDelayWithJitterAfterFirstFailure() {
+        UUID id = enqueueAndClaim("worker-1");
+
+        service.fail(id, "worker-1", "timeout");
+
+        // Defaults: 5s base, scaled 50-100%.
+        assertThat(secondsUntilRunAt(id)).isBetween(2.4, 5.1);
+    }
+
+    @Test
+    void retryDelayDoublesWithEachAttempt() {
+        UUID id = enqueueAndClaim("worker-1");
+        jdbc.update("UPDATE jobs SET attempts = 4 WHERE id = ?", id); // this was the 4th run
+
+        service.fail(id, "worker-1", "timeout");
+
+        // 5s * 2^3 = 40s, scaled 50-100%.
+        assertThat(secondsUntilRunAt(id)).isBetween(19.9, 40.1);
+    }
+
+    @Test
+    void retryDelayIsCappedAtMaxDelay() {
+        UUID id = service.enqueue(new JobRequests.Enqueue("CHARGE_PAYMENT", null, null, 100, null)).job().id();
+        claim("worker-1", PAYMENT, 1);
+        jdbc.update("UPDATE jobs SET attempts = 60 WHERE id = ?", id); // 5s * 2^59 would overflow any sane wait
+
+        service.fail(id, "worker-1", "timeout");
+
+        // Default cap: 10 minutes, scaled 50-100%.
+        assertThat(secondsUntilRunAt(id)).isBetween(299.9, 600.1);
+    }
+
+    @Test
+    void terminalFailureDoesNotMoveRunAt() {
+        UUID id = service.enqueue(new JobRequests.Enqueue("CHARGE_PAYMENT", null, null, 1, null)).job().id();
+        claim("worker-1", PAYMENT, 1);
+        var before = service.get(id).runAt();
+
+        service.fail(id, "worker-1", "card declined");
+
+        assertThat(service.get(id).runAt()).isEqualTo(before);
     }
 
     @Test
@@ -262,6 +309,17 @@ class JobServiceTest extends PostgresIntegrationTest {
         UUID id = enqueue("CHARGE_PAYMENT");
         assertThat(claim(workerId, PAYMENT, 1)).extracting(JobResponse::id).containsExactly(id);
         return id;
+    }
+
+    /** Skips the retry backoff so the job can be claimed right away. */
+    private void makeDue(UUID id) {
+        jdbc.update("UPDATE jobs SET run_at = now() WHERE id = ?", id);
+    }
+
+    /** Measured against the database clock, which set run_at. */
+    private double secondsUntilRunAt(UUID id) {
+        return jdbc.queryForObject(
+                "SELECT extract(epoch FROM run_at - now()) FROM jobs WHERE id = ?", Double.class, id);
     }
 
     private List<JobResponse> claim(String workerId, List<String> types, int limit) {

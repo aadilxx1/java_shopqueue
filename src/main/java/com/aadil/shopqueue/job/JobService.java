@@ -5,19 +5,23 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@EnableConfigurationProperties(RetryProperties.class)
 public class JobService {
 
     static final int DEFAULT_MAX_ATTEMPTS = 5;
     static final int DEFAULT_CLAIM_LIMIT = 10;
 
     private final JobRepository repository;
+    private final RetryProperties retry;
 
-    public JobService(JobRepository repository) {
+    public JobService(JobRepository repository, RetryProperties retry) {
         this.repository = repository;
+        this.retry = retry;
     }
 
     public record EnqueueResult(JobResponse job, boolean created) {
@@ -65,7 +69,8 @@ public class JobService {
 
     @Transactional
     public void fail(UUID id, String workerId, String error) {
-        requireFencedUpdate(repository.fail(id, workerId, error), id, workerId);
+        requireFencedUpdate(repository.fail(id, workerId, error,
+                seconds(retry.baseDelay()), seconds(retry.maxDelay())), id, workerId);
     }
 
     @Transactional
@@ -83,7 +88,11 @@ public class JobService {
         if (timeout.isNegative() || timeout.isZero()) {
             throw new IllegalArgumentException("Reaper timeout must be positive, was " + timeout);
         }
-        return repository.reapStale(timeout.toMillis() / 1000.0);
+        return repository.reapStale(seconds(timeout));
+    }
+
+    private static double seconds(Duration duration) {
+        return duration.toMillis() / 1000.0;
     }
 
     /** 0 rows means either the job doesn't exist or this worker no longer holds it. */
