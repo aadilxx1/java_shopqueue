@@ -7,3 +7,9 @@ spring:
 shopqueue:
   worker:
     enabled: true
+  # Make the stubs flaky locally so you can watch retries and backoff in the logs.
+  stubs:
+    payment:
+      failure-rate: 0.3
+    email:
+      failure-rate: 0.2
