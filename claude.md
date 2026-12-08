@@ -16,11 +16,17 @@ Base package: com.aadil.shopqueue
   so it can be extracted into a separate library later.
 - order/ must NEVER import from job/; it enqueues via JobQueueClient.
   job/ must NEVER import from order/ — the queue stays domain-agnostic.
+- worker/ and client/ must NEVER import from order/. common/ imports no feature package.
 - Package rules are enforced by ArchitectureTest (ArchUnit).
 - Controller → Service → Repository. No business logic in controllers.
 - Schema changes only via Flyway migrations. ddl-auto is `validate`.
 - Job claiming uses FOR UPDATE SKIP LOCKED. Complete/fail/heartbeat are
   fenced by locked_by = workerId.
+- Payment first: placing an order enqueues only CHARGE_PAYMENT; its handler
+  enqueues the other three jobs once the charge succeeds.
+- Job handlers live in order/ and implement worker.JobHandler. Delivery is
+  at-least-once, so every handler must be safe to re-run (idempotency keys,
+  guarded UPDATEs). Never hold a DB transaction across a JobQueueClient call.
 
 ## Code conventions
 - DTOs are Java records. Never return entities from controllers.

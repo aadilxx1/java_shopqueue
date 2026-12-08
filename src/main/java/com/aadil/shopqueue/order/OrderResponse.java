@@ -1,0 +1,35 @@
+package com.aadil.shopqueue.order;
+
+import java.time.Instant;
+import java.util.UUID;
+
+public record OrderResponse(
+        UUID id,
+        String customerEmail,
+        long amountCents,
+        OrderStatus status,
+        String paymentId,
+        String failureReason,
+        String invoiceNumber,
+        Instant emailSentAt,
+        Instant invoiceGeneratedAt,
+        Instant warehouseNotifiedAt,
+        Instant createdAt,
+        Instant updatedAt) {
+
+    static OrderResponse from(ShopOrder order) {
+        return new OrderResponse(
+                order.getId(),
+                order.getCustomerEmail(),
+                order.getAmountCents(),
+                order.getStatus(),
+                order.getPaymentId(),
+                order.getFailureReason(),
+                order.getInvoiceNumber(),
+                order.getEmailSentAt(),
+                order.getInvoiceGeneratedAt(),
+                order.getWarehouseNotifiedAt(),
+                order.getCreatedAt(),
+                order.getUpdatedAt());
+    }
+}

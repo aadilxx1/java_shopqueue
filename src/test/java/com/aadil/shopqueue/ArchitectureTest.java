@@ -35,4 +35,18 @@ class ArchitectureTest {
             .that().resideInAPackage("..job..")
             .should().dependOnClassesThat().resideInAPackage("..order..")
             .allowEmptyShould(true);
+
+    /** The worker and client are generic queue plumbing; the store lives only in order/. */
+    @ArchTest
+    static final ArchRule queuePlumbingDoesNotDependOnOrder = noClasses()
+            .that().resideInAnyPackage("..worker..", "..client..")
+            .should().dependOnClassesThat().resideInAPackage("..order..")
+            .allowEmptyShould(true);
+
+    /** common/ is shared by every feature, so it can't depend on any of them. */
+    @ArchTest
+    static final ArchRule commonDependsOnNoFeature = noClasses()
+            .that().resideInAPackage("..common..")
+            .should().dependOnClassesThat().resideInAnyPackage("..job..", "..worker..", "..client..", "..order..")
+            .allowEmptyShould(true);
 }
