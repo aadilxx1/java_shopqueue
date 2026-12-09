@@ -1,7 +1,14 @@
 package com.aadil.shopqueue.order;
 
 import com.aadil.shopqueue.client.JobQueueClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -9,6 +16,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class OrderService {
+
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
     private final OrderRepository orders;
     private final JobQueueClient queue;
@@ -18,6 +27,10 @@ public class OrderService {
         this.orders = orders;
         this.queue = queue;
         this.tx = new TransactionTemplate(transactionManager);
+    }
+
+    /** @param created false when an Idempotency-Key matched an existing order */
+    public record PlaceResult(OrderResponse order, boolean created) {
     }
 
     /**
@@ -32,19 +45,102 @@ public class OrderService {
      *   <li>the insert fails after enqueue: the job never finds the order and ends FAILED
      *       without charging anything.</li>
      * </ul>
+     *
+     * <p>With an idempotency key the order id is derived from the key, so a retried
+     * request gets the same order and the same charge job instead of a second charge.
+     *
+     * @param idempotencyKey optional; null always creates a new order
+     * @throws IdempotencyKeyReusedException the key belongs to an order with a different email or amount
      */
-    public OrderResponse place(PlaceOrderRequest request) {
-        UUID id = UUID.randomUUID();
+    public PlaceResult place(PlaceOrderRequest request, String idempotencyKey) {
+        UUID id = idempotencyKey == null ? UUID.randomUUID() : orderIdFor(idempotencyKey);
+
+        if (idempotencyKey != null) {
+            Optional<ShopOrder> existing = orders.findById(id);
+            if (existing.isPresent()) {
+                return replay(existing.get(), request, idempotencyKey);
+            }
+        }
+
         queue.enqueue(OrderJobs.forOrder(OrderJobs.CHARGE_PAYMENT, id));
         return tx.execute(status -> {
-            orders.insert(id, request.customerEmail(), request.amountCents());
-            return OrderResponse.from(orders.findById(id).orElseThrow());
+            int inserted = orders.insertUnlessExists(id, request.customerEmail(), request.amountCents(), idempotencyKey);
+            ShopOrder order = orders.findById(id).orElseThrow();
+            if (inserted == 0) {
+                // A concurrent request with the same key won the insert.
+                return replay(order, request, idempotencyKey);
+            }
+            return new PlaceResult(OrderResponse.from(order), true);
         });
+    }
+
+    /** Same key always yields the same order id. Name-based (v3) UUID, namespaced to orders. */
+    static UUID orderIdFor(String idempotencyKey) {
+        return UUID.nameUUIDFromBytes(("shopqueue-order:" + idempotencyKey).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static PlaceResult replay(ShopOrder order, PlaceOrderRequest request, String idempotencyKey) {
+        boolean sameOrder = order.getCustomerEmail().equals(request.customerEmail())
+                && order.getAmountCents() == request.amountCents();
+        if (!sameOrder) {
+            throw new IdempotencyKeyReusedException(idempotencyKey);
+        }
+        return new PlaceResult(OrderResponse.from(order), false);
     }
 
     @Transactional(readOnly = true)
     public OrderResponse get(UUID id) {
         return OrderResponse.from(require(id));
+    }
+
+    /**
+     * Re-enqueues the missing steps of orders stuck in PLACED or PAID, e.g. because the
+     * charge job ran out of attempts before the order row existed, or the charge
+     * succeeded but the follow-ups couldn't be enqueued. Duplicates of jobs that are
+     * still around are harmless: every handler is safe to re-run.
+     *
+     * @return the ids of the orders that were redriven
+     */
+    public List<UUID> redriveStale(Duration staleAfter, int maxRedrives, int batchSize) {
+        List<ShopOrder> stale = tx.execute(status ->
+                orders.claimStale(staleAfter.toMillis() / 1000.0, maxRedrives, batchSize));
+        List<UUID> redriven = new ArrayList<>();
+        for (ShopOrder order : stale) {
+            List<String> steps = missingSteps(order);
+            try {
+                for (String type : steps) {
+                    queue.enqueue(OrderJobs.redrive(type, order.getId(), order.getRedriveCount()));
+                }
+                redriven.add(order.getId());
+                log.warn("Order {} stuck in {}; re-enqueued {} (redrive {}/{})",
+                        order.getId(), order.getStatus(), steps, order.getRedriveCount(), maxRedrives);
+            } catch (RuntimeException e) {
+                // Counted anyway; it'll be picked up again once it's stale again.
+                log.error("Order {}: could not re-enqueue {}", order.getId(), steps, e);
+            }
+            if (order.getRedriveCount() >= maxRedrives) {
+                log.error("Order {} has been redriven {} times and is still {}; giving up, needs manual attention",
+                        order.getId(), order.getRedriveCount(), order.getStatus());
+            }
+        }
+        return redriven;
+    }
+
+    private static List<String> missingSteps(ShopOrder order) {
+        if (order.getStatus() == OrderStatus.PLACED) {
+            return List.of(OrderJobs.CHARGE_PAYMENT);
+        }
+        List<String> steps = new ArrayList<>();
+        if (order.getEmailSentAt() == null) {
+            steps.add(OrderJobs.SEND_ORDER_EMAIL);
+        }
+        if (order.getInvoiceGeneratedAt() == null) {
+            steps.add(OrderJobs.GENERATE_INVOICE_PDF);
+        }
+        if (order.getWarehouseNotifiedAt() == null) {
+            steps.add(OrderJobs.NOTIFY_WAREHOUSE);
+        }
+        return steps;
     }
 
     // --- used by the job handlers ------------------------------------------

@@ -14,6 +14,8 @@ public record OrderResponse(
         Instant emailSentAt,
         Instant invoiceGeneratedAt,
         Instant warehouseNotifiedAt,
+        String idempotencyKey,
+        int redriveCount,
         Instant createdAt,
         Instant updatedAt) {
 
@@ -29,6 +31,8 @@ public record OrderResponse(
                 order.getEmailSentAt(),
                 order.getInvoiceGeneratedAt(),
                 order.getWarehouseNotifiedAt(),
+                order.getIdempotencyKey(),
+                order.getRedriveCount(),
                 order.getCreatedAt(),
                 order.getUpdatedAt());
     }

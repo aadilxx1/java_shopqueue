@@ -18,6 +18,11 @@ class OrderExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
+    @ExceptionHandler(IdempotencyKeyReusedException.class)
+    ProblemDetail keyReused(IdempotencyKeyReusedException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage());
+    }
+
     /** The queue is down or rejected the job; nothing was saved, so the caller can just retry. */
     @ExceptionHandler(JobQueueClientException.class)
     ProblemDetail queueUnavailable(JobQueueClientException e) {

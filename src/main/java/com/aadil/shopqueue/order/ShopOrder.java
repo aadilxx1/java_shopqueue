@@ -50,6 +50,12 @@ public class ShopOrder {
     @Column(name = "warehouse_notified_at")
     private Instant warehouseNotifiedAt;
 
+    @Column(name = "idempotency_key")
+    private String idempotencyKey;
+
+    @Column(name = "redrive_count")
+    private int redriveCount;
+
     @Column(name = "created_at")
     private Instant createdAt;
 
@@ -70,6 +76,8 @@ public class ShopOrder {
     public Instant getEmailSentAt() { return emailSentAt; }
     public Instant getInvoiceGeneratedAt() { return invoiceGeneratedAt; }
     public Instant getWarehouseNotifiedAt() { return warehouseNotifiedAt; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public int getRedriveCount() { return redriveCount; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

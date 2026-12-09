@@ -1,5 +1,6 @@
 package com.aadil.shopqueue.order;
 
+import java.util.List;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -17,14 +18,41 @@ import org.springframework.data.repository.query.Param;
  */
 public interface OrderRepository extends JpaRepository<ShopOrder, UUID> {
 
+    /** Returns 0 if the order already exists (a retried request with the same idempotency key). */
     @Modifying
     @Query(value = """
-            INSERT INTO orders (id, customer_email, amount_cents)
-            VALUES (:id, :customerEmail, :amountCents)
+            INSERT INTO orders (id, customer_email, amount_cents, idempotency_key)
+            VALUES (:id, :customerEmail, :amountCents, CAST(:idempotencyKey AS text))
+            ON CONFLICT DO NOTHING
             """, nativeQuery = true)
-    int insert(@Param("id") UUID id,
-               @Param("customerEmail") String customerEmail,
-               @Param("amountCents") long amountCents);
+    int insertUnlessExists(@Param("id") UUID id,
+                           @Param("customerEmail") String customerEmail,
+                           @Param("amountCents") long amountCents,
+                           @Param("idempotencyKey") String idempotencyKey);
+
+    /**
+     * Picks up to {@code limit} orders stuck in PLACED or PAID with no update for
+     * {@code staleSeconds}, and counts a redrive on each. Bumping redrive_count also
+     * bumps updated_at (trigger), so an order isn't picked again until it's stale again.
+     * SKIP LOCKED keeps two sweepers from redriving the same order.
+     */
+    @Query(value = """
+            UPDATE orders
+            SET redrive_count = redrive_count + 1
+            WHERE id IN (
+                SELECT id FROM orders
+                WHERE status IN ('PLACED', 'PAID')
+                  AND updated_at < now() - make_interval(secs => :staleSeconds)
+                  AND redrive_count < :maxRedrives
+                ORDER BY updated_at
+                LIMIT :limit
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING *
+            """, nativeQuery = true)
+    List<ShopOrder> claimStale(@Param("staleSeconds") double staleSeconds,
+                               @Param("maxRedrives") int maxRedrives,
+                               @Param("limit") int limit);
 
     @Modifying
     @Query(value = """
