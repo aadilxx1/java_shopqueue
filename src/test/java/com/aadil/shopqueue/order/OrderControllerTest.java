@@ -113,8 +113,66 @@ class OrderControllerTest extends PostgresIntegrationTest {
         assertThat(orderCount()).isZero();
     }
 
+    // --- Idempotency-Key ---------------------------------------------------
+
+    @Test
+    void repeatedIdempotencyKeyReturns200WithTheSameOrder() throws Exception {
+        String body = """
+                {"customerEmail": "ada@example.com", "amountCents": 1999}
+                """;
+        UUID first = idOf(placeOrder(body, "checkout-7f3a").andExpect(status().isCreated()));
+
+        ResultActions retry = placeOrder(body, "checkout-7f3a")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotencyKey").value("checkout-7f3a"));
+
+        assertThat(idOf(retry)).isEqualTo(first);
+        assertThat(orderCount()).isEqualTo(1);
+        verify(queue).enqueue(any()); // the retry didn't even reach the queue
+    }
+
+    @Test
+    void reusedKeyWithDifferentOrderReturns422() throws Exception {
+        placeOrder("""
+                {"customerEmail": "ada@example.com", "amountCents": 1999}
+                """, "checkout-7f3a").andExpect(status().isCreated());
+
+        placeOrder("""
+                {"customerEmail": "ada@example.com", "amountCents": 5000}
+                """, "checkout-7f3a").andExpect(status().isUnprocessableEntity());
+
+        assertThat(orderCount()).isEqualTo(1);
+    }
+
+    @Test
+    void withoutKeyEveryRequestIsANewOrder() throws Exception {
+        String body = """
+                {"customerEmail": "ada@example.com", "amountCents": 1999}
+                """;
+        placeOrder(body).andExpect(status().isCreated());
+        placeOrder(body).andExpect(status().isCreated());
+
+        assertThat(orderCount()).isEqualTo(2);
+    }
+
+    @Test
+    void malformedKeyIsRejectedWith400() throws Exception {
+        String body = """
+                {"customerEmail": "ada@example.com", "amountCents": 1999}
+                """;
+        placeOrder(body, "has spaces").andExpect(status().isBadRequest());
+        placeOrder(body, "x".repeat(201)).andExpect(status().isBadRequest());
+
+        assertThat(orderCount()).isZero();
+    }
+
     private ResultActions placeOrder(String body) throws Exception {
         return mvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    private ResultActions placeOrder(String body, String idempotencyKey) throws Exception {
+        return mvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", idempotencyKey).content(body));
     }
 
     private UUID idOf(ResultActions result) throws Exception {

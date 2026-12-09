@@ -29,6 +29,15 @@ final class OrderJobs {
         return NewJob.of(type, payload).withIdempotencyKey(idempotencyKey(type, orderId));
     }
 
+    /**
+     * A fresh job for a step the sweeper is re-driving. It needs its own key: the
+     * original job may have ended FAILED, and reusing its key would just return it.
+     */
+    static NewJob redrive(String type, UUID orderId, int redrive) {
+        var payload = JsonNodeFactory.instance.objectNode().put("orderId", orderId.toString());
+        return NewJob.of(type, payload).withIdempotencyKey(idempotencyKey(type, orderId) + "-redrive-" + redrive);
+    }
+
     static String idempotencyKey(String type, UUID orderId) {
         return "order-" + orderId + "-" + type;
     }

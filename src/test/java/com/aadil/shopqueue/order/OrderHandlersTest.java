@@ -251,7 +251,7 @@ class OrderHandlersTest extends PostgresIntegrationTest {
     // --- helpers ---------------------------------------------------------
 
     private UUID placeOrder(long amountCents) {
-        UUID id = orders.place(new PlaceOrderRequest("ada@example.com", amountCents)).id();
+        UUID id = orders.place(new PlaceOrderRequest("ada@example.com", amountCents), null).order().id();
         clearInvocations(queue);
         return id;
     }
