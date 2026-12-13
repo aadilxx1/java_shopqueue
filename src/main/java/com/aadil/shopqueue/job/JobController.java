@@ -1,6 +1,9 @@
 package com.aadil.shopqueue.job;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 import java.net.URI;
 import java.util.List;
 import java.util.UUID;
@@ -10,6 +13,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -35,6 +39,20 @@ public class JobController {
     @GetMapping("/{id}")
     public JobResponse get(@PathVariable UUID id) {
         return service.get(id);
+    }
+
+    /** Admin: e.g. {@code ?status=FAILED&type=CHARGE_PAYMENT}. Newest activity first. */
+    @GetMapping
+    public List<JobResponse> list(@RequestParam(required = false) JobStatus status,
+                                  @RequestParam(required = false) @Size(max = 100) String type,
+                                  @RequestParam(required = false) @Min(1) @Max(200) Integer limit) {
+        return service.list(status, type, limit);
+    }
+
+    /** Admin: puts a FAILED job back in the queue with a fresh set of attempts. 409 if it isn't FAILED. */
+    @PostMapping("/{id}/retry")
+    public JobResponse retry(@PathVariable UUID id) {
+        return service.retry(id);
     }
 
     @PostMapping("/claim")

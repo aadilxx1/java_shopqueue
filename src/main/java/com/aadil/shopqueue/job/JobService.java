@@ -53,6 +53,31 @@ public class JobService {
                 .orElseThrow(() -> new JobNotFoundException(id));
     }
 
+    static final int DEFAULT_LIST_LIMIT = 50;
+
+    /** Admin listing, newest activity first. */
+    @Transactional(readOnly = true)
+    public List<JobResponse> list(JobStatus status, String type, Integer limit) {
+        return repository.search(status == null ? null : status.name(), type,
+                        limit == null ? DEFAULT_LIST_LIMIT : limit).stream()
+                .map(JobResponse::from)
+                .toList();
+    }
+
+    /**
+     * Puts a FAILED job back in the queue with a fresh set of attempts.
+     *
+     * @throws JobNotRetryableException the job isn't FAILED
+     */
+    @Transactional
+    public JobResponse retry(UUID id) {
+        if (repository.retryFailed(id) == 1) {
+            return get(id);
+        }
+        JobResponse job = get(id); // 404 if it doesn't exist
+        throw new JobNotRetryableException(id, job.status());
+    }
+
     @Transactional
     public List<JobResponse> claim(JobRequests.Claim request) {
         int limit = request.limit() == null ? DEFAULT_CLAIM_LIMIT : request.limit();

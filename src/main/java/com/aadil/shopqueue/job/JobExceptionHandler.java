@@ -13,6 +13,11 @@ class JobExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
+    @ExceptionHandler(JobNotRetryableException.class)
+    ProblemDetail notRetryable(JobNotRetryableException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+
     @ExceptionHandler(JobLockLostException.class)
     ProblemDetail lockLost(JobLockLostException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());

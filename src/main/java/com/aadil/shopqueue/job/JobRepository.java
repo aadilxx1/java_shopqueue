@@ -98,6 +98,29 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
             """, nativeQuery = true)
     int heartbeat(@Param("id") UUID id, @Param("workerId") String workerId);
 
+    /** Admin listing, newest activity first. Null filters match everything. */
+    @Query(value = """
+            SELECT * FROM jobs
+            WHERE (CAST(:status AS text) IS NULL OR status = CAST(:status AS text))
+              AND (CAST(:type AS text) IS NULL OR type = CAST(:type AS text))
+            ORDER BY updated_at DESC, id
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<Job> search(@Param("status") String status, @Param("type") String type, @Param("limit") int limit);
+
+    /**
+     * Manual retry of a FAILED job: back to PENDING, runnable now, with a fresh set of
+     * attempts (attempts must stay <= max_attempts, and a FAILED job has used them all).
+     * last_error is kept so the reason it failed stays visible until the next run.
+     */
+    @Modifying
+    @Query(value = """
+            UPDATE jobs
+            SET status = 'PENDING', attempts = 0, run_at = now()
+            WHERE id = :id AND status = 'FAILED'
+            """, nativeQuery = true)
+    int retryFailed(@Param("id") UUID id);
+
     /**
      * Takes back RUNNING jobs whose worker stopped heartbeating: PENDING again while
      * attempts remain, otherwise FAILED. Clearing locked_by is what fences the old
