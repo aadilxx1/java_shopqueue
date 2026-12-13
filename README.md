@@ -76,6 +76,8 @@ An `amountCents` over `1000000` shows a declined card.
 | `GET /api/jobs/{id}` | A job and its status, attempts and last error. |
 | `POST /api/jobs/claim` | A worker claims up to `limit` due jobs of the given types. |
 | `POST /api/jobs/{id}/complete` · `/fail` · `/heartbeat` | Worker reports. 409 if this worker no longer holds the job. |
+| `GET /api/jobs?status=FAILED&type=…&limit=…` | Admin: list jobs, newest activity first. Both filters optional; `limit` defaults to 50, max 200. |
+| `POST /api/jobs/{id}/retry` | Admin: put a `FAILED` job back in the queue with a fresh set of attempts. 409 if the job isn't `FAILED`. |
 
 Errors use RFC 7807 problem details.
 
@@ -174,4 +176,7 @@ The suite includes:
 - Idempotency keys are global, not per customer, because there's no authentication yet. Clients
   should send UUIDs.
 - The invoice "PDF" and the warehouse notification are log-only stand-ins.
-- Failed jobs can only be inspected and retried with SQL; there's no admin API yet.
+- The admin endpoints have no authentication, like the rest of the API.
+- Retrying a failed `CHARGE_PAYMENT` job doesn't revive an order that's already `PAYMENT_FAILED`:
+  the handler sees the order is finished and does nothing. Retry works for orders still stuck in
+  `PLACED` or `PAID`.

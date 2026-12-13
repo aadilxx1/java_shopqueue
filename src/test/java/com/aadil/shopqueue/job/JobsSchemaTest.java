@@ -144,6 +144,16 @@ class JobsSchemaTest extends PostgresIntegrationTest {
                 """)).anyMatch(line -> line.contains("jobs_running_heartbeat_idx"));
     }
 
+    @Test
+    void failedJobListingCanUseFinishedIndex() {
+        assertThat(explainWithoutSeqScan("""
+                SELECT * FROM jobs
+                WHERE status = 'FAILED'
+                ORDER BY updated_at DESC, id
+                LIMIT 50
+                """)).anyMatch(line -> line.contains("jobs_finished_updated_idx"));
+    }
+
     /**
      * An empty test table would always get a seq scan, so disable it for this
      * transaction only; the planner then proves whether the index matches the query.
