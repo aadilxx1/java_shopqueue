@@ -50,16 +50,29 @@ docker compose up -d postgres
 ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
 ```
 
-Place an order, then poll it until it's `FULFILLED` (usually a few seconds; longer if the
-stubs fail and the job retries):
+The `local` profile sets dev-only secrets and creates an admin account
+(`admin@shopqueue.local` / `local-admin-password`). Outside it, the app won't start until you set
+`SHOPQUEUE_SECURITY_JWT_SECRET` and `SHOPQUEUE_SECURITY_SERVICE_TOKEN` (32+ bytes each).
+
+Register, log in, then place an order with the token and poll it until it's `FULFILLED`
+(usually a few seconds; longer if the stubs fail and the job retries):
 
 ```bash
+curl -s -X POST localhost:8080/api/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email": "ada@example.com", "password": "correct-horse-battery"}'
+
+TOKEN=$(curl -s -X POST localhost:8080/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email": "ada@example.com", "password": "correct-horse-battery"}' | jq -r .accessToken)
+
 curl -s -X POST localhost:8080/api/orders \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: 6f1c2e9a-demo' \
-  -d '{"customerEmail": "ada@example.com", "amountCents": 4250}'
+  -d '{"amountCents": 4250}'
 
-curl -s localhost:8080/api/orders/<id>
+curl -s localhost:8080/api/orders/<id> -H "Authorization: Bearer $TOKEN"
 ```
 
 Watch the logs to see the stubs fail and the jobs retry. Send the same request again with the
@@ -68,18 +81,39 @@ An `amountCents` over `1000000` shows a declined card.
 
 ## API
 
-| Endpoint | What it does |
-|---|---|
-| `POST /api/orders` | Place an order. 201 for a new order; 200 if the `Idempotency-Key` matched an existing one; 422 if that key was used for a different order; 503 if the queue is down (nothing is saved). |
-| `GET /api/orders/{id}` | The order, its status, and when each step finished. |
-| `POST /api/jobs` | Enqueue a job. Optional `idempotencyKey`, `maxAttempts`, `delaySeconds`. |
-| `GET /api/jobs/{id}` | A job and its status, attempts and last error. |
-| `POST /api/jobs/claim` | A worker claims up to `limit` due jobs of the given types. |
-| `POST /api/jobs/{id}/complete` · `/fail` · `/heartbeat` | Worker reports. 409 if this worker no longer holds the job. |
-| `GET /api/jobs?status=FAILED&type=…&limit=…` | Admin: list jobs, newest activity first. Both filters optional; `limit` defaults to 50, max 200. |
-| `POST /api/jobs/{id}/retry` | Admin: put a `FAILED` job back in the queue with a fresh set of attempts. 409 if the job isn't `FAILED`. |
+| Endpoint | Who | What it does |
+|---|---|---|
+| `POST /api/auth/register` | Anyone | Create a `CUSTOMER` account (`email`, `password` of 8–72 characters). 409 if the email is taken. |
+| `POST /api/auth/login` | Anyone | Returns a bearer token (JWT, valid 1 hour). 401 for a wrong email or password, without saying which. |
+| `POST /api/orders` | Customer, admin | Place an order (`amountCents`; the email comes from the token). 201 for a new order; 200 if this customer's `Idempotency-Key` matched an existing order; 422 if they used that key for a different amount; 503 if the queue is down (nothing is saved). |
+| `GET /api/orders/{id}` | Owner, admin | The order, its status, and when each step finished. 404 for someone else's order. |
+| `GET /api/admin/jobs?status=FAILED&type=…&limit=…` | Admin | List jobs, newest activity first. Both filters optional; `limit` defaults to 50, max 200. |
+| `POST /api/admin/jobs/{id}/retry` | Admin | Put a `FAILED` job back in the queue with a fresh set of attempts. 409 if the job isn't `FAILED`. |
+| `POST /api/jobs` | Service | Enqueue a job. Optional `idempotencyKey`, `maxAttempts`, `delaySeconds`. |
+| `GET /api/jobs/{id}` | Service | A job and its status, attempts and last error. |
+| `POST /api/jobs/claim` | Service | A worker claims up to `limit` due jobs of the given types. |
+| `POST /api/jobs/{id}/complete` · `/fail` · `/heartbeat` | Service | Worker reports. 409 if this worker no longer holds the job. |
 
-Errors use RFC 7807 problem details.
+Errors use RFC 7807 problem details, including 401 (not logged in, or a bad token) and 403
+(logged in, but not allowed).
+
+## Security
+
+- **Customers log in with a JWT.** Passwords are hashed with BCrypt. Login returns an HS256 token
+  carrying the customer's id, email and role; Spring Security checks the signature, expiry and
+  issuer on every request. No sessions or cookies, so there's no CSRF surface.
+- **Two roles.** `CUSTOMER` accounts come from registration. The only `ADMIN` is created at startup
+  from `shopqueue.security.admin.*`; registration can't make one, and an existing customer is never
+  promoted.
+- **Orders belong to whoever placed them.** Another customer's order returns 404, not 403, so order
+  ids can't be probed. `Idempotency-Key` is scoped per customer: two customers sending the same key
+  get two orders.
+- **The job queue API is for services, not people.** Workers and the order service send a shared
+  secret in `X-Service-Token` (compared in constant time). It's kept separate from customer tokens,
+  so no customer or admin login can reach `/api/jobs`, and the queue can later move to its own
+  service with only that secret in common.
+- **No default secrets.** The app refuses to start without a JWT secret and service token of at
+  least 32 bytes.
 
 ## How the queue stays correct
 
@@ -106,7 +140,7 @@ is safe to run twice.
 - **One charge per order.** The gateway dedupes on the order, and a re-run that finds the order
   already `PAID` just makes sure its follow-ups exist.
 - **No duplicate orders from retries.** With an `Idempotency-Key`, the order id is derived from the
-  key, so a retried request maps to the same order and the same charge job.
+  customer and the key, so a retried request maps to the same order and the same charge job.
 - **Every step is one guarded `UPDATE`.** The follow-ups run concurrently and all update the same
   row, so Postgres serializes them, and exactly one of them sees all three done and sets `FULFILLED`.
 - **No database transaction is held across an HTTP call.** `place()` enqueues first and inserts
@@ -124,20 +158,28 @@ com.aadil.shopqueue
 ├── client/   JobQueueClient over HTTP, with its own DTOs (extractable as a library)
 ├── worker/   polls the queue, runs JobHandlers, sends heartbeats, shuts down cleanly
 ├── order/    orders table and API, the four job handlers, the sweeper, payment and email stubs
+├── security/ customer accounts, login and JWTs, the service token, who may call what
 └── common/   shared helpers (failure injection for the stubs)
 ```
 
 The arrows only point one way. `worker/`, `client/` and `order/` never import `job/`; they talk to
-the queue over HTTP through `JobQueueClient`. `job/` never imports `order/`. These rules are
+the queue over HTTP through `JobQueueClient`. `job/` never imports `order/` or `security/`, and
+`order/` and `security/` don't import each other (`order/` reads the caller from the token's
+claims). These rules are
 enforced by an [ArchUnit test](src/test/java/com/aadil/shopqueue/ArchitectureTest.java), so splitting
 the queue into its own service later mostly means changing `shopqueue.queue-client.base-url`.
 
 ## Configuration
 
-All settings have defaults. The `local` profile turns the worker on and makes the stubs flaky.
+All settings have defaults except the two secrets. The `local` profile sets dev-only secrets,
+creates an admin, turns the worker on and makes the stubs flaky.
 
 | Property | Default | Meaning |
 |---|---|---|
+| `shopqueue.security.jwt.secret` | none (required) | HMAC key for login tokens, 32+ bytes. Env: `SHOPQUEUE_SECURITY_JWT_SECRET` |
+| `shopqueue.security.jwt.ttl` | `1h` | How long a login token is valid |
+| `shopqueue.security.service-token` | none (required) | Shared secret for the job API, 32+ bytes. Env: `SHOPQUEUE_SECURITY_SERVICE_TOKEN` |
+| `shopqueue.security.admin.email` / `.password` | unset | Admin account created at startup if both are set |
 | `shopqueue.worker.enabled` | `false` | Run a worker in this process |
 | `shopqueue.worker.concurrency` | `4` | Most jobs running at once |
 | `shopqueue.worker.poll-interval` | `1s` | Wait between polls when idle |
@@ -166,17 +208,19 @@ Docker must be running. Integration tests use [Testcontainers](https://testconta
 PostgreSQL 17, so `SKIP LOCKED`, the constraints and the triggers behave as they do in production.
 The suite includes:
 
-- Concurrency tests: 8 workers claiming 200 jobs, follow-ups racing on the same order, and
-  simultaneous requests with one idempotency key.
-- An end-to-end test: a real worker runs the whole pipeline while the payment stub fails twice and
-  the email stub fails once. The order still ends `FULFILLED`, with exactly one charge and one email.
+- Concurrency tests: 8 workers claiming 200 jobs, follow-ups racing on the same order,
+  simultaneous requests with one idempotency key, and 8 simultaneous registrations of one email.
+- Security tests with real tokens: who may call what, and garbage, expired, forged and
+  wrong-issuer tokens all refused.
+- An end-to-end test: a customer registers and logs in over HTTP, then a real worker runs the
+  whole pipeline while the payment stub fails twice and the email stub fails once. The order still ends `FULFILLED`, with exactly one charge and one email.
 
 ## Known limitations
 
-- Idempotency keys are global, not per customer, because there's no authentication yet. Clients
-  should send UUIDs.
+- Login tokens can't be revoked before they expire (1 hour), and there are no refresh tokens.
+- The service token is one static shared secret; rotating it means restarting with a new value.
+- Orders placed before accounts existed (migration V5) have no customer; only admins can see them.
 - The invoice "PDF" and the warehouse notification are log-only stand-ins.
-- The admin endpoints have no authentication, like the rest of the API.
 - Retrying a failed `CHARGE_PAYMENT` job doesn't revive an order that's already `PAYMENT_FAILED`:
   the handler sees the order is finished and does nothing. Retry works for orders still stuck in
   `PLACED` or `PAID`.

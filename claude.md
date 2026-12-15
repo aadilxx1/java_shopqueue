@@ -10,13 +10,18 @@ External services (payment gateway, email) are stubs that can fail on purpose.
 Base package: com.aadil.shopqueue
 
 ## Architecture rules
-- Package by feature: job/, worker/, client/, order/, common/
+- Package by feature: job/, worker/, client/, order/, security/, common/
 - worker/ must NEVER import from job/. Workers use JobQueueClient only.
 - client/ must NEVER import from job/. It has its own DTOs (NewJob, QueuedJob)
   so it can be extracted into a separate library later.
 - order/ must NEVER import from job/; it enqueues via JobQueueClient.
   job/ must NEVER import from order/ — the queue stays domain-agnostic.
-- worker/ and client/ must NEVER import from order/. common/ imports no feature package.
+- worker/ and client/ must NEVER import from order/ or security/. common/ imports no
+  feature package. job/ never imports security/; order/ and security/ don't import
+  each other (order/ reads the caller from the JWT's claims).
+- Security: customers use JWT bearer tokens; /api/jobs/** needs the X-Service-Token
+  shared secret; /api/admin/** needs ADMIN. New endpoints must be added to
+  SecurityConfiguration explicitly: anything unlisted is denied.
 - Package rules are enforced by ArchitectureTest (ArchUnit).
 - Controller → Service → Repository. No business logic in controllers.
 - Schema changes only via Flyway migrations. ddl-auto is `validate`.
