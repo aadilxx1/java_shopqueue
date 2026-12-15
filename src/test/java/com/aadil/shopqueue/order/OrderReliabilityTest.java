@@ -35,10 +35,14 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
 
     private static final Duration STALE_AFTER = Duration.ofMinutes(10);
     private static final int MAX_REDRIVES = 3;
-    private static final PlaceOrderRequest ORDER = new PlaceOrderRequest("ada@example.com", 1999L);
+    private static final PlaceOrderRequest ORDER = new PlaceOrderRequest(1999L);
 
     @MockitoBean
     JobQueueClient queue;
+
+    /** Sees every order, so tests can inspect orders regardless of owner. */
+    private static final OrderCaller ADMIN = new OrderCaller(UUID.randomUUID(), "admin@test.local", true);
+    private static final OrderCaller ADA = new OrderCaller(UUID.randomUUID(), "ada@example.com", false);
 
     private final OrderService orders;
     private final ChargePaymentHandler charge;
@@ -66,8 +70,8 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
 
     @Test
     void sameKeyAlwaysMapsToSameOrderId() {
-        assertThat(OrderService.orderIdFor("checkout-1")).isEqualTo(OrderService.orderIdFor("checkout-1"));
-        assertThat(OrderService.orderIdFor("checkout-1")).isNotEqualTo(OrderService.orderIdFor("checkout-2"));
+        assertThat(OrderService.orderIdFor(ADA.customerId(), "checkout-1")).isEqualTo(OrderService.orderIdFor(ADA.customerId(), "checkout-1"));
+        assertThat(OrderService.orderIdFor(ADA.customerId(), "checkout-1")).isNotEqualTo(OrderService.orderIdFor(ADA.customerId(), "checkout-2"));
     }
 
     @Test
@@ -79,7 +83,7 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
             for (int i = 0; i < requests; i++) {
                 results.add(pool.submit(() -> {
                     start.await();
-                    return orders.place(ORDER, "double-click");
+                    return orders.place(ADA, ORDER, "double-click");
                 }));
             }
             start.countDown();
@@ -113,7 +117,7 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
         assertThat(sweep()).containsExactly(id);
 
         assertThat(enqueuedKeys()).containsExactly("order-" + id + "-CHARGE_PAYMENT-redrive-1");
-        assertThat(orders.get(id).redriveCount()).isEqualTo(1);
+        assertThat(orders.get(id, ADMIN).redriveCount()).isEqualTo(1);
     }
 
     @Test
@@ -126,7 +130,7 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
         } catch (JobQueueClientException expected) {
             // the job would be retried; assume its retries all failed too
         }
-        assertThat(orders.get(id).status()).isEqualTo(OrderStatus.PAID);
+        assertThat(orders.get(id, ADMIN).status()).isEqualTo(OrderStatus.PAID);
         org.mockito.Mockito.reset(queue);
         makeStale(id);
 
@@ -193,7 +197,7 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
 
         makeStale(id);
         assertThat(sweep()).isEmpty();
-        assertThat(orders.get(id).redriveCount()).isEqualTo(MAX_REDRIVES);
+        assertThat(orders.get(id, ADMIN).redriveCount()).isEqualTo(MAX_REDRIVES);
     }
 
     @Test
@@ -207,8 +211,8 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
         List<UUID> redriven = sweep();
 
         assertThat(redriven).hasSize(1);
-        assertThat(orders.get(first).redriveCount()).isEqualTo(1);
-        assertThat(orders.get(second).redriveCount()).isEqualTo(1);
+        assertThat(orders.get(first, ADMIN).redriveCount()).isEqualTo(1);
+        assertThat(orders.get(second, ADMIN).redriveCount()).isEqualTo(1);
     }
 
     @Test
@@ -219,14 +223,14 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
 
         charge.handle(TestJobs.forOrder("CHARGE_PAYMENT", id));
 
-        assertThat(orders.get(id).status()).isEqualTo(OrderStatus.PAID);
+        assertThat(orders.get(id, ADMIN).status()).isEqualTo(OrderStatus.PAID);
         assertThat(gateway.chargeCount()).isEqualTo(1);
     }
 
     // --- helpers ---------------------------------------------------------
 
     private UUID place() {
-        UUID id = orders.place(ORDER, null).order().id();
+        UUID id = orders.place(ADA, ORDER, null).order().id();
         clearInvocations(queue);
         return id;
     }

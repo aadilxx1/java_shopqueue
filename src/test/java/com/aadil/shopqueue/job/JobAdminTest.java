@@ -8,17 +8,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.aadil.shopqueue.PostgresIntegrationTest;
+import com.aadil.shopqueue.security.AuthRequests;
+import com.aadil.shopqueue.security.AuthService;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
+import org.springframework.web.context.WebApplicationContext;
 
-/** Admin endpoints: listing jobs by status/type and retrying FAILED ones. */
-@AutoConfigureMockMvc
+/**
+ * Admin endpoints: listing jobs by status/type and retrying FAILED ones. Every request is
+ * made as the admin account from config, with a real login token.
+ */
 class JobAdminTest extends PostgresIntegrationTest {
 
     private final MockMvc mvc;
@@ -26,8 +32,12 @@ class JobAdminTest extends PostgresIntegrationTest {
     private final JdbcTemplate jdbc;
 
     @Autowired
-    JobAdminTest(MockMvc mvc, JobService service, JdbcTemplate jdbc) {
-        this.mvc = mvc;
+    JobAdminTest(WebApplicationContext context, AuthService auth, JobService service, JdbcTemplate jdbc) {
+        String adminToken = auth.login(new AuthRequests.Login(ADMIN_EMAIL, ADMIN_PASSWORD)).accessToken();
+        this.mvc = MockMvcBuilders.webAppContextSetup(context)
+                .apply(SecurityMockMvcConfigurers.springSecurity())
+                .defaultRequest(get("/").header("Authorization", "Bearer " + adminToken))
+                .build();
         this.service = service;
         this.jdbc = jdbc;
     }
@@ -44,7 +54,7 @@ class JobAdminTest extends PostgresIntegrationTest {
         UUID failed = failedJob("CHARGE_PAYMENT");
         enqueue("CHARGE_PAYMENT");
 
-        mvc.perform(get("/api/jobs").param("status", "FAILED"))
+        mvc.perform(get("/api/admin/jobs").param("status", "FAILED"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(1)))
                 .andExpect(jsonPath("$[0].id").value(failed.toString()))
@@ -56,7 +66,7 @@ class JobAdminTest extends PostgresIntegrationTest {
         failedJob("CHARGE_PAYMENT");
         UUID email = failedJob("SEND_ORDER_EMAIL");
 
-        mvc.perform(get("/api/jobs").param("status", "FAILED").param("type", "SEND_ORDER_EMAIL"))
+        mvc.perform(get("/api/admin/jobs").param("status", "FAILED").param("type", "SEND_ORDER_EMAIL"))
                 .andExpect(jsonPath("$", hasSize(1)))
                 .andExpect(jsonPath("$[0].id").value(email.toString()));
     }
@@ -72,7 +82,7 @@ class JobAdminTest extends PostgresIntegrationTest {
             jdbc.update("ALTER TABLE jobs ENABLE TRIGGER jobs_set_updated_at");
         }
 
-        mvc.perform(get("/api/jobs"))
+        mvc.perform(get("/api/admin/jobs"))
                 .andExpect(jsonPath("$", hasSize(2)))
                 .andExpect(jsonPath("$[0].id").value(newer.toString()))
                 .andExpect(jsonPath("$[1].id").value(older.toString()));
@@ -84,15 +94,15 @@ class JobAdminTest extends PostgresIntegrationTest {
             enqueue("CHARGE_PAYMENT");
         }
 
-        mvc.perform(get("/api/jobs").param("limit", "3")).andExpect(jsonPath("$", hasSize(3)));
+        mvc.perform(get("/api/admin/jobs").param("limit", "3")).andExpect(jsonPath("$", hasSize(3)));
         assertThat(service.list(null, null, null)).hasSize(5);
     }
 
     @Test
     void invalidListParametersAreRejectedWith400() throws Exception {
-        mvc.perform(get("/api/jobs").param("status", "EXPLODED")).andExpect(status().isBadRequest());
-        mvc.perform(get("/api/jobs").param("limit", "0")).andExpect(status().isBadRequest());
-        mvc.perform(get("/api/jobs").param("limit", "201")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/admin/jobs").param("status", "EXPLODED")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/admin/jobs").param("limit", "0")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/admin/jobs").param("limit", "201")).andExpect(status().isBadRequest());
     }
 
     // --- retry -----------------------------------------------------------
@@ -101,7 +111,7 @@ class JobAdminTest extends PostgresIntegrationTest {
     void retryPutsFailedJobBackWithFreshAttempts() throws Exception {
         UUID id = failedJob("CHARGE_PAYMENT");
 
-        mvc.perform(post("/api/jobs/{id}/retry", id))
+        mvc.perform(post("/api/admin/jobs/{id}/retry", id))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.attempts").value(0))
@@ -131,7 +141,7 @@ class JobAdminTest extends PostgresIntegrationTest {
         service.complete(succeeded, "worker-1");
 
         for (UUID id : List.of(pending, running, succeeded)) {
-            mvc.perform(post("/api/jobs/{id}/retry", id))
+            mvc.perform(post("/api/admin/jobs/{id}/retry", id))
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("only FAILED")));
         }
@@ -140,7 +150,7 @@ class JobAdminTest extends PostgresIntegrationTest {
 
     @Test
     void retryUnknownJobIs404() throws Exception {
-        mvc.perform(post("/api/jobs/{id}/retry", UUID.randomUUID())).andExpect(status().isNotFound());
+        mvc.perform(post("/api/admin/jobs/{id}/retry", UUID.randomUUID())).andExpect(status().isNotFound());
     }
 
     // --- helpers ---------------------------------------------------------

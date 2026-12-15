@@ -19,10 +19,12 @@ class JobQueueClientConfiguration {
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(properties.readTimeout());
 
-        RestClient http = builder
+        builder = builder
                 .baseUrl(properties.baseUrl().toString())
-                .requestFactory(requestFactory)
-                .build();
-        return new HttpJobQueueClient(http);
+                .requestFactory(requestFactory);
+        if (properties.serviceToken() != null && !properties.serviceToken().isBlank()) {
+            builder = builder.defaultHeader(HttpJobQueueClient.SERVICE_TOKEN_HEADER, properties.serviceToken());
+        }
+        return new HttpJobQueueClient(builder.build());
     }
 }

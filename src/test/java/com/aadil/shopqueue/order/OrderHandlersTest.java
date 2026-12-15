@@ -41,6 +41,10 @@ class OrderHandlersTest extends PostgresIntegrationTest {
     @MockitoBean
     JobQueueClient queue;
 
+    /** Sees every order, so tests can inspect orders regardless of owner. */
+    private static final OrderCaller ADMIN = new OrderCaller(UUID.randomUUID(), "admin@test.local", true);
+    private static final OrderCaller ADA = new OrderCaller(UUID.randomUUID(), "ada@example.com", false);
+
     private final OrderService orders;
     private final ChargePaymentHandler charge;
     private final SendOrderEmailHandler email;
@@ -79,7 +83,7 @@ class OrderHandlersTest extends PostgresIntegrationTest {
 
         charge.handle(TestJobs.forOrder("CHARGE_PAYMENT", id));
 
-        OrderResponse order = orders.get(id);
+        OrderResponse order = orders.get(id, ADMIN);
         assertThat(order.status()).isEqualTo(OrderStatus.PAID);
         assertThat(order.paymentId()).startsWith("pay_");
 
@@ -97,7 +101,7 @@ class OrderHandlersTest extends PostgresIntegrationTest {
 
         charge.handle(TestJobs.forOrder("CHARGE_PAYMENT", id)); // returns normally: no point retrying
 
-        OrderResponse order = orders.get(id);
+        OrderResponse order = orders.get(id, ADMIN);
         assertThat(order.status()).isEqualTo(OrderStatus.PAYMENT_FAILED);
         assertThat(order.failureReason()).contains("declined");
         verify(queue, never()).enqueue(any());
@@ -111,7 +115,7 @@ class OrderHandlersTest extends PostgresIntegrationTest {
         assertThatThrownBy(() -> charge.handle(TestJobs.forOrder("CHARGE_PAYMENT", id, 1, 5)))
                 .isInstanceOf(PaymentUnavailableException.class);
 
-        assertThat(orders.get(id).status()).isEqualTo(OrderStatus.PLACED);
+        assertThat(orders.get(id, ADMIN).status()).isEqualTo(OrderStatus.PLACED);
         verify(queue, never()).enqueue(any());
     }
 
@@ -123,7 +127,7 @@ class OrderHandlersTest extends PostgresIntegrationTest {
         assertThatThrownBy(() -> charge.handle(TestJobs.forOrder("CHARGE_PAYMENT", id, 5, 5)))
                 .isInstanceOf(PaymentUnavailableException.class);
 
-        OrderResponse order = orders.get(id);
+        OrderResponse order = orders.get(id, ADMIN);
         assertThat(order.status()).isEqualTo(OrderStatus.PAYMENT_FAILED);
         assertThat(order.failureReason()).startsWith("Gave up after 5 attempts");
     }
@@ -136,7 +140,7 @@ class OrderHandlersTest extends PostgresIntegrationTest {
 
         charge.handle(TestJobs.forOrder("CHARGE_PAYMENT", id, 2, 5));
 
-        assertThat(orders.get(id).status()).isEqualTo(OrderStatus.PAID);
+        assertThat(orders.get(id, ADMIN).status()).isEqualTo(OrderStatus.PAID);
         assertThat(gateway.chargeCount()).isEqualTo(1);
     }
 
@@ -144,12 +148,12 @@ class OrderHandlersTest extends PostgresIntegrationTest {
     void rerunAfterPaymentDoesNotChargeAgainButReEnqueuesFollowUps() {
         UUID id = placeOrder(SMALL_ORDER);
         charge.handle(TestJobs.forOrder("CHARGE_PAYMENT", id));
-        String paymentId = orders.get(id).paymentId();
+        String paymentId = orders.get(id, ADMIN).paymentId();
 
         charge.handle(TestJobs.forOrder("CHARGE_PAYMENT", id, 2, 5));
 
         assertThat(gateway.chargeCount()).isEqualTo(1);
-        assertThat(orders.get(id).paymentId()).isEqualTo(paymentId);
+        assertThat(orders.get(id, ADMIN).paymentId()).isEqualTo(paymentId);
         verify(queue, times(6)).enqueue(any()); // same idempotency keys, so still 3 jobs in the queue
     }
 
@@ -183,7 +187,7 @@ class OrderHandlersTest extends PostgresIntegrationTest {
             assertThat(sent.subject()).contains(id.toString().substring(0, 8));
             assertThat(sent.body()).contains("$19.99");
         });
-        assertThat(orders.get(id).emailSentAt()).isNotNull();
+        assertThat(orders.get(id, ADMIN).emailSentAt()).isNotNull();
     }
 
     @Test
@@ -195,7 +199,7 @@ class OrderHandlersTest extends PostgresIntegrationTest {
                 .isInstanceOf(EmailDeliveryException.class);
 
         assertThat(mail.sent()).isEmpty();
-        assertThat(orders.get(id).emailSentAt()).isNull();
+        assertThat(orders.get(id, ADMIN).emailSentAt()).isNull();
     }
 
     @Test
@@ -203,12 +207,12 @@ class OrderHandlersTest extends PostgresIntegrationTest {
         UUID id = placePaidOrder();
 
         invoice.handle(TestJobs.forOrder("GENERATE_INVOICE_PDF", id));
-        String number = orders.get(id).invoiceNumber();
+        String number = orders.get(id, ADMIN).invoiceNumber();
         invoice.handle(TestJobs.forOrder("GENERATE_INVOICE_PDF", id, 2, 5));
 
         assertThat(number).startsWith("INV-");
-        assertThat(orders.get(id).invoiceNumber()).isEqualTo(number);
-        assertThat(orders.get(id).invoiceGeneratedAt()).isNotNull();
+        assertThat(orders.get(id, ADMIN).invoiceNumber()).isEqualTo(number);
+        assertThat(orders.get(id, ADMIN).invoiceGeneratedAt()).isNotNull();
     }
 
     @Test
@@ -216,12 +220,12 @@ class OrderHandlersTest extends PostgresIntegrationTest {
         UUID id = placePaidOrder();
 
         warehouse.handle(TestJobs.forOrder("NOTIFY_WAREHOUSE", id));
-        assertThat(orders.get(id).status()).isEqualTo(OrderStatus.PAID);
+        assertThat(orders.get(id, ADMIN).status()).isEqualTo(OrderStatus.PAID);
         invoice.handle(TestJobs.forOrder("GENERATE_INVOICE_PDF", id));
-        assertThat(orders.get(id).status()).isEqualTo(OrderStatus.PAID);
+        assertThat(orders.get(id, ADMIN).status()).isEqualTo(OrderStatus.PAID);
         email.handle(TestJobs.forOrder("SEND_ORDER_EMAIL", id));
 
-        OrderResponse order = orders.get(id);
+        OrderResponse order = orders.get(id, ADMIN);
         assertThat(order.status()).isEqualTo(OrderStatus.FULFILLED);
         assertThat(order.warehouseNotifiedAt()).isNotNull();
     }
@@ -245,13 +249,13 @@ class OrderHandlersTest extends PostgresIntegrationTest {
             }
         }
 
-        assertThat(ids).allSatisfy(id -> assertThat(orders.get(id).status()).isEqualTo(OrderStatus.FULFILLED));
+        assertThat(ids).allSatisfy(id -> assertThat(orders.get(id, ADMIN).status()).isEqualTo(OrderStatus.FULFILLED));
     }
 
     // --- helpers ---------------------------------------------------------
 
     private UUID placeOrder(long amountCents) {
-        UUID id = orders.place(new PlaceOrderRequest("ada@example.com", amountCents), null).order().id();
+        UUID id = orders.place(ADA, new PlaceOrderRequest(amountCents), null).order().id();
         clearInvocations(queue);
         return id;
     }

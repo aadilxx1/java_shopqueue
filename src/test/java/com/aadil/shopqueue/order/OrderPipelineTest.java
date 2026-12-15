@@ -25,7 +25,8 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.web.client.RestClient;
 
 /**
- * The whole monolith end to end: HTTP order placement, the real JobQueueClient calling
+ * The whole monolith end to end: a customer registers and logs in, places an order over HTTP
+ * with their token, and the real JobQueueClient (with the service token) calls
  * the real queue API, the real worker bean running all four handlers, and stubs that fail.
  *
  * <p>The port is fixed up front (not RANDOM_PORT) because the JobQueueClient bean needs
@@ -64,11 +65,15 @@ class OrderPipelineTest extends PostgresIntegrationTest {
         this.mail = mail;
     }
 
+    /** Bearer token of a customer registered and logged in over HTTP, like a real client. */
+    private String token;
+
     @BeforeEach
     void reset() {
         jdbc.update("TRUNCATE orders, jobs");
         gateway.reset();
         mail.reset();
+        token = registerAndLogIn("ada-" + UUID.randomUUID() + "@example.com");
     }
 
     @Test
@@ -76,7 +81,7 @@ class OrderPipelineTest extends PostgresIntegrationTest {
         gateway.failNextCalls(2);
         mail.failNextCalls(1);
 
-        OrderResponse placed = place("ada@example.com", 4250);
+        OrderResponse placed = place(4250);
         assertThat(placed.status()).isEqualTo(OrderStatus.PLACED);
 
         await().atMost(WAIT).until(() -> get(placed.id()).status() == OrderStatus.FULFILLED);
@@ -100,7 +105,7 @@ class OrderPipelineTest extends PostgresIntegrationTest {
 
     @Test
     void declinedOrderStopsAfterPayment() {
-        OrderResponse placed = place("ada@example.com", 5_000_000);
+        OrderResponse placed = place(5_000_000);
 
         await().atMost(WAIT).until(() -> get(placed.id()).status() == OrderStatus.PAYMENT_FAILED);
         await().atMost(WAIT).until(() -> "SUCCEEDED".equals(jobs().get(OrderJobs.CHARGE_PAYMENT).status()));
@@ -115,15 +120,26 @@ class OrderPipelineTest extends PostgresIntegrationTest {
     private record Job(String status, int attempts) {
     }
 
-    private OrderResponse place(String email, long amountCents) {
+    private String registerAndLogIn(String email) {
+        Map<String, String> credentials = Map.of("email", email, "password", "correct-horse-battery");
+        http.post().uri("/api/auth/register").body(credentials).retrieve().toBodilessEntity();
+        Map<?, ?> login = http.post().uri("/api/auth/login").body(credentials).retrieve().body(Map.class);
+        return (String) login.get("accessToken");
+    }
+
+    private OrderResponse place(long amountCents) {
         return http.post().uri("/api/orders")
-                .body(Map.of("customerEmail", email, "amountCents", amountCents))
+                .header("Authorization", "Bearer " + token)
+                .body(Map.of("amountCents", amountCents))
                 .retrieve()
                 .body(OrderResponse.class);
     }
 
     private OrderResponse get(UUID id) {
-        return http.get().uri("/api/orders/{id}", id).retrieve().body(OrderResponse.class);
+        return http.get().uri("/api/orders/{id}", id)
+                .header("Authorization", "Bearer " + token)
+                .retrieve()
+                .body(OrderResponse.class);
     }
 
     private Map<String, Job> jobs() {

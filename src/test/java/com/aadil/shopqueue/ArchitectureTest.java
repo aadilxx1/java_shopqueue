@@ -30,9 +30,30 @@ class ArchitectureTest {
             .should().dependOnClassesThat().resideInAPackage("..job..")
             .allowEmptyShould(true);
 
+    /** The queue stays domain-agnostic: it knows nothing about the store or its accounts. */
     @ArchTest
-    static final ArchRule jobDoesNotDependOnOrder = noClasses()
+    static final ArchRule jobDoesNotDependOnStorePackages = noClasses()
             .that().resideInAPackage("..job..")
+            .should().dependOnClassesThat().resideInAnyPackage("..order..", "..security..")
+            .allowEmptyShould(true);
+
+    /** Store packages reach the queue only through JobQueueClient. */
+    @ArchTest
+    static final ArchRule securityDoesNotDependOnQueueInternals = noClasses()
+            .that().resideInAPackage("..security..")
+            .should().dependOnClassesThat().resideInAnyPackage("..job..", "..worker..", "..client..")
+            .allowEmptyShould(true);
+
+    /** order/ reads the caller from the token's claims, not from security/'s classes. */
+    @ArchTest
+    static final ArchRule orderAndSecurityAreIndependent = noClasses()
+            .that().resideInAPackage("..order..")
+            .should().dependOnClassesThat().resideInAPackage("..security..")
+            .allowEmptyShould(true);
+
+    @ArchTest
+    static final ArchRule securityDoesNotDependOnOrder = noClasses()
+            .that().resideInAPackage("..security..")
             .should().dependOnClassesThat().resideInAPackage("..order..")
             .allowEmptyShould(true);
 
@@ -40,13 +61,14 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule queuePlumbingDoesNotDependOnOrder = noClasses()
             .that().resideInAnyPackage("..worker..", "..client..")
-            .should().dependOnClassesThat().resideInAPackage("..order..")
+            .should().dependOnClassesThat().resideInAnyPackage("..order..", "..security..")
             .allowEmptyShould(true);
 
     /** common/ is shared by every feature, so it can't depend on any of them. */
     @ArchTest
     static final ArchRule commonDependsOnNoFeature = noClasses()
             .that().resideInAPackage("..common..")
-            .should().dependOnClassesThat().resideInAnyPackage("..job..", "..worker..", "..client..", "..order..")
+            .should().dependOnClassesThat()
+            .resideInAnyPackage("..job..", "..worker..", "..client..", "..order..", "..security..")
             .allowEmptyShould(true);
 }

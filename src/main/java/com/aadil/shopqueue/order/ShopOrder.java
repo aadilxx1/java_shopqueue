@@ -23,6 +23,10 @@ public class ShopOrder {
     @Id
     private UUID id;
 
+    /** Null only for orders placed before customer accounts existed (V5). */
+    @Column(name = "customer_id")
+    private UUID customerId;
+
     @Column(name = "customer_email")
     private String customerEmail;
 
@@ -67,6 +71,7 @@ public class ShopOrder {
     }
 
     public UUID getId() { return id; }
+    public UUID getCustomerId() { return customerId; }
     public String getCustomerEmail() { return customerEmail; }
     public long getAmountCents() { return amountCents; }
     public OrderStatus getStatus() { return status; }

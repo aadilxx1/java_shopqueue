@@ -15,12 +15,18 @@ import org.springframework.web.client.RestClient;
 /** {@link JobQueueClient} over the REST API in job/ ({@code /api/jobs}). */
 public class HttpJobQueueClient implements JobQueueClient {
 
+    /** Header carrying the shared service token; the queue rejects job calls without it. */
+    public static final String SERVICE_TOKEN_HEADER = "X-Service-Token";
+
     private static final ParameterizedTypeReference<List<QueuedJob>> JOB_LIST = new ParameterizedTypeReference<>() {
     };
 
     private final RestClient http;
 
-    /** @param http a RestClient whose base URL points at the queue */
+    /**
+     * @param http a RestClient whose base URL points at the queue and which sends
+     *             {@link #SERVICE_TOKEN_HEADER} (see JobQueueClientConfiguration)
+     */
     public HttpJobQueueClient(RestClient http) {
         this.http = http;
     }
