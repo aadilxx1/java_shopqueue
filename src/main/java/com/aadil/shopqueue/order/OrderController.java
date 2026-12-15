@@ -5,6 +5,9 @@ import jakarta.validation.constraints.Pattern;
 import java.net.URI;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -33,16 +36,19 @@ public class OrderController {
             @Valid @RequestBody PlaceOrderRequest request,
             @RequestHeader(name = "Idempotency-Key", required = false)
             @Pattern(regexp = "[\\x21-\\x7E]{1,200}", message = "must be 1-200 printable ASCII characters, no spaces")
-            String idempotencyKey) {
-        OrderService.PlaceResult result = service.place(request, idempotencyKey);
+            String idempotencyKey,
+            @AuthenticationPrincipal Jwt token,
+            Authentication authentication) {
+        OrderService.PlaceResult result = service.place(OrderCaller.from(token, authentication), request, idempotencyKey);
         if (!result.created()) {
             return ResponseEntity.ok(result.order());
         }
         return ResponseEntity.created(URI.create("/api/orders/" + result.order().id())).body(result.order());
     }
 
+    /** 404 for orders that don't exist or belong to another customer; admins see every order. */
     @GetMapping("/{id}")
-    public OrderResponse get(@PathVariable UUID id) {
-        return service.get(id);
+    public OrderResponse get(@PathVariable UUID id, @AuthenticationPrincipal Jwt token, Authentication authentication) {
+        return service.get(id, OrderCaller.from(token, authentication));
     }
 }

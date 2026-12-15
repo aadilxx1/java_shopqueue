@@ -5,6 +5,7 @@ import java.util.UUID;
 
 public record OrderResponse(
         UUID id,
+        UUID customerId,
         String customerEmail,
         long amountCents,
         OrderStatus status,
@@ -22,6 +23,7 @@ public record OrderResponse(
     static OrderResponse from(ShopOrder order) {
         return new OrderResponse(
                 order.getId(),
+                order.getCustomerId(),
                 order.getCustomerEmail(),
                 order.getAmountCents(),
                 order.getStatus(),

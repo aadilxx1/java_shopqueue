@@ -29,7 +29,9 @@ class HttpJobQueueClientTest extends PostgresIntegrationTest {
     @Autowired
     HttpJobQueueClientTest(JdbcTemplate jdbc, RestClient.Builder builder, @LocalServerPort int port) {
         this.jdbc = jdbc;
-        this.client = new HttpJobQueueClient(builder.baseUrl("http://localhost:" + port).build());
+        this.client = new HttpJobQueueClient(builder.baseUrl("http://localhost:" + port)
+                .defaultHeader(HttpJobQueueClient.SERVICE_TOKEN_HEADER, SERVICE_TOKEN)
+                .build());
     }
 
     @BeforeEach

@@ -13,22 +13,29 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
+import org.springframework.web.context.WebApplicationContext;
 
-/** HTTP contract: status codes, JSON shape, validation. Queue semantics live in JobServiceTest. */
-@AutoConfigureMockMvc
+/**
+ * HTTP contract: status codes, JSON shape, validation. Queue semantics live in JobServiceTest.
+ * Every request carries the service token, as a worker's would; who may call what is in SecurityRulesTest.
+ */
 class JobControllerTest extends PostgresIntegrationTest {
 
     private final MockMvc mvc;
     private final JdbcTemplate jdbc;
 
     @Autowired
-    JobControllerTest(MockMvc mvc, JdbcTemplate jdbc) {
-        this.mvc = mvc;
+    JobControllerTest(WebApplicationContext context, JdbcTemplate jdbc) {
+        this.mvc = MockMvcBuilders.webAppContextSetup(context)
+                .apply(SecurityMockMvcConfigurers.springSecurity())
+                .defaultRequest(get("/").header("X-Service-Token", SERVICE_TOKEN))
+                .build();
         this.jdbc = jdbc;
     }
 

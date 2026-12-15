@@ -46,14 +46,15 @@ public class OrderService {
      *       without charging anything.</li>
      * </ul>
      *
-     * <p>With an idempotency key the order id is derived from the key, so a retried
-     * request gets the same order and the same charge job instead of a second charge.
+     * <p>With an idempotency key the order id is derived from the customer and the key, so
+     * a retried request gets the same order and the same charge job instead of a second
+     * charge, while two customers using the same key still get separate orders.
      *
      * @param idempotencyKey optional; null always creates a new order
-     * @throws IdempotencyKeyReusedException the key belongs to an order with a different email or amount
+     * @throws IdempotencyKeyReusedException this customer already used the key for a different amount
      */
-    public PlaceResult place(PlaceOrderRequest request, String idempotencyKey) {
-        UUID id = idempotencyKey == null ? UUID.randomUUID() : orderIdFor(idempotencyKey);
+    public PlaceResult place(OrderCaller caller, PlaceOrderRequest request, String idempotencyKey) {
+        UUID id = idempotencyKey == null ? UUID.randomUUID() : orderIdFor(caller.customerId(), idempotencyKey);
 
         if (idempotencyKey != null) {
             Optional<ShopOrder> existing = orders.findById(id);
@@ -64,7 +65,8 @@ public class OrderService {
 
         queue.enqueue(OrderJobs.forOrder(OrderJobs.CHARGE_PAYMENT, id));
         return tx.execute(status -> {
-            int inserted = orders.insertUnlessExists(id, request.customerEmail(), request.amountCents(), idempotencyKey);
+            int inserted = orders.insertUnlessExists(
+                    id, caller.customerId(), caller.email(), request.amountCents(), idempotencyKey);
             ShopOrder order = orders.findById(id).orElseThrow();
             if (inserted == 0) {
                 // A concurrent request with the same key won the insert.
@@ -74,23 +76,32 @@ public class OrderService {
         });
     }
 
-    /** Same key always yields the same order id. Name-based (v3) UUID, namespaced to orders. */
-    static UUID orderIdFor(String idempotencyKey) {
-        return UUID.nameUUIDFromBytes(("shopqueue-order:" + idempotencyKey).getBytes(StandardCharsets.UTF_8));
+    /** Same customer and key always yield the same order id. Name-based (v3) UUID, namespaced to orders. */
+    static UUID orderIdFor(UUID customerId, String idempotencyKey) {
+        return UUID.nameUUIDFromBytes(("shopqueue-order:" + customerId + ":" + idempotencyKey)
+                .getBytes(StandardCharsets.UTF_8));
     }
 
     private static PlaceResult replay(ShopOrder order, PlaceOrderRequest request, String idempotencyKey) {
-        boolean sameOrder = order.getCustomerEmail().equals(request.customerEmail())
-                && order.getAmountCents() == request.amountCents();
+        // The id already encodes the customer, so only the amount can differ.
+        boolean sameOrder = order.getAmountCents() == request.amountCents();
         if (!sameOrder) {
             throw new IdempotencyKeyReusedException(idempotencyKey);
         }
         return new PlaceResult(OrderResponse.from(order), false);
     }
 
+    /**
+     * @throws OrderNotFoundException also when the order belongs to someone else, so callers
+     *                                can't tell which order ids exist
+     */
     @Transactional(readOnly = true)
-    public OrderResponse get(UUID id) {
-        return OrderResponse.from(require(id));
+    public OrderResponse get(UUID id, OrderCaller caller) {
+        ShopOrder order = require(id);
+        if (!caller.canSee(order)) {
+            throw new OrderNotFoundException(id);
+        }
+        return OrderResponse.from(order);
     }
 
     /**

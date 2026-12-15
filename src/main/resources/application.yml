@@ -21,3 +21,13 @@ management:
     web:
       exposure:
         include: health,info
+
+shopqueue:
+  security:
+    jwt:
+      # Required, no default: set SHOPQUEUE_SECURITY_JWT_SECRET (at least 32 bytes).
+      secret: ${SHOPQUEUE_SECURITY_JWT_SECRET:}
+    # Required, no default: shared secret the queue client sends in X-Service-Token.
+    service-token: ${SHOPQUEUE_SECURITY_SERVICE_TOKEN:}
+  queue-client:
+    service-token: ${shopqueue.security.service-token}

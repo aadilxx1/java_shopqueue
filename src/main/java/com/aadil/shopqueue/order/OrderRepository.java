@@ -21,11 +21,12 @@ public interface OrderRepository extends JpaRepository<ShopOrder, UUID> {
     /** Returns 0 if the order already exists (a retried request with the same idempotency key). */
     @Modifying
     @Query(value = """
-            INSERT INTO orders (id, customer_email, amount_cents, idempotency_key)
-            VALUES (:id, :customerEmail, :amountCents, CAST(:idempotencyKey AS text))
+            INSERT INTO orders (id, customer_id, customer_email, amount_cents, idempotency_key)
+            VALUES (:id, :customerId, :customerEmail, :amountCents, CAST(:idempotencyKey AS text))
             ON CONFLICT DO NOTHING
             """, nativeQuery = true)
     int insertUnlessExists(@Param("id") UUID id,
+                           @Param("customerId") UUID customerId,
                            @Param("customerEmail") String customerEmail,
                            @Param("amountCents") long amountCents,
                            @Param("idempotencyKey") String idempotencyKey);

@@ -5,6 +5,14 @@ spring:
     password: shopqueue
 
 shopqueue:
+  # Dev-only secrets for running on your machine. Never reuse these anywhere else.
+  security:
+    jwt:
+      secret: local-dev-only-jwt-secret-change-me-0123456789
+    service-token: local-dev-only-service-token-0123456789
+    admin:
+      email: admin@shopqueue.local
+      password: local-admin-password
   worker:
     enabled: true
   # Make the stubs flaky locally so you can watch retries and backoff in the logs.
