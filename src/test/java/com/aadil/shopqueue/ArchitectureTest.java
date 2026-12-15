@@ -34,13 +34,13 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule jobDoesNotDependOnStorePackages = noClasses()
             .that().resideInAPackage("..job..")
-            .should().dependOnClassesThat().resideInAnyPackage("..order..", "..security..")
+            .should().dependOnClassesThat().resideInAnyPackage("..order..", "com.aadil.shopqueue.security..")
             .allowEmptyShould(true);
 
     /** Store packages reach the queue only through JobQueueClient. */
     @ArchTest
     static final ArchRule securityDoesNotDependOnQueueInternals = noClasses()
-            .that().resideInAPackage("..security..")
+            .that().resideInAPackage("com.aadil.shopqueue.security..")
             .should().dependOnClassesThat().resideInAnyPackage("..job..", "..worker..", "..client..")
             .allowEmptyShould(true);
 
@@ -48,12 +48,12 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule orderAndSecurityAreIndependent = noClasses()
             .that().resideInAPackage("..order..")
-            .should().dependOnClassesThat().resideInAPackage("..security..")
+            .should().dependOnClassesThat().resideInAPackage("com.aadil.shopqueue.security..")
             .allowEmptyShould(true);
 
     @ArchTest
     static final ArchRule securityDoesNotDependOnOrder = noClasses()
-            .that().resideInAPackage("..security..")
+            .that().resideInAPackage("com.aadil.shopqueue.security..")
             .should().dependOnClassesThat().resideInAPackage("..order..")
             .allowEmptyShould(true);
 
@@ -61,7 +61,7 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule queuePlumbingDoesNotDependOnOrder = noClasses()
             .that().resideInAnyPackage("..worker..", "..client..")
-            .should().dependOnClassesThat().resideInAnyPackage("..order..", "..security..")
+            .should().dependOnClassesThat().resideInAnyPackage("..order..", "com.aadil.shopqueue.security..")
             .allowEmptyShould(true);
 
     /** common/ is shared by every feature, so it can't depend on any of them. */
@@ -69,6 +69,6 @@ class ArchitectureTest {
     static final ArchRule commonDependsOnNoFeature = noClasses()
             .that().resideInAPackage("..common..")
             .should().dependOnClassesThat()
-            .resideInAnyPackage("..job..", "..worker..", "..client..", "..order..", "..security..")
+            .resideInAnyPackage("..job..", "..worker..", "..client..", "..order..", "com.aadil.shopqueue.security..")
             .allowEmptyShould(true);
 }
