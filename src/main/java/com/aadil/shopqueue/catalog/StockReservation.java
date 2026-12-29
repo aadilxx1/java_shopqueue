@@ -1,8 +1,8 @@
 package com.aadil.shopqueue.catalog;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.EmbeddedId;
 import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.UUID;
@@ -14,12 +14,8 @@ import org.hibernate.annotations.Immutable;
 @Table(name = "stock_reservations")
 public class StockReservation {
 
-    @Id
-    @Column(name = "order_id")
-    private UUID orderId;
-
-    @Column(name = "product_id")
-    private UUID productId;
+    @EmbeddedId
+    private StockReservationKey id;
 
     private int quantity;
 
@@ -35,8 +31,8 @@ public class StockReservation {
         // for Hibernate
     }
 
-    public UUID getOrderId() { return orderId; }
-    public UUID getProductId() { return productId; }
+    public UUID getOrderId() { return id.getOrderId(); }
+    public UUID getProductId() { return id.getProductId(); }
     public int getQuantity() { return quantity; }
     public String getStatus() { return status; }
     public Instant getCreatedAt() { return createdAt; }

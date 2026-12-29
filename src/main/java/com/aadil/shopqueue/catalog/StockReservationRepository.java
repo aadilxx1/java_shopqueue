@@ -7,23 +7,27 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-/** Reservations are the idempotency guard for stock: one row per order, released at most once. */
-public interface StockReservationRepository extends JpaRepository<StockReservation, UUID> {
+/** Reservations are the idempotency guard for stock: one row per order line, released at most once. */
+public interface StockReservationRepository extends JpaRepository<StockReservation, StockReservationKey> {
 
-    /** Returns 0 if this order already has a reservation (a retried request): don't take stock again. */
+    /** Returns 0 if this order already reserved this product (a retried request): don't take stock again. */
     @Modifying
     @Query(value = """
             INSERT INTO stock_reservations (order_id, product_id, quantity)
             VALUES (:orderId, :productId, :quantity)
-            ON CONFLICT (order_id) DO NOTHING
+            ON CONFLICT (order_id, product_id) DO NOTHING
             """, nativeQuery = true)
     int insertUnlessExists(@Param("orderId") UUID orderId,
                            @Param("productId") UUID productId,
                            @Param("quantity") int quantity);
 
+    @Query(value = "SELECT * FROM stock_reservations WHERE order_id = :orderId ORDER BY product_id",
+            nativeQuery = true)
+    List<StockReservation> findByOrder(@Param("orderId") UUID orderId);
+
     /**
-     * Marks the reservation released and returns it, or nothing if there's none or it was
-     * already released. Only the caller that gets a row back may put the stock back.
+     * Marks the order's reservations released and returns them; nothing if there are none
+     * or they were already released. Only the caller that gets rows back may put stock back.
      */
     @Query(value = """
             UPDATE stock_reservations

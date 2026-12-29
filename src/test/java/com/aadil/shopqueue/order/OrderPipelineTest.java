@@ -70,7 +70,7 @@ class OrderPipelineTest extends PostgresIntegrationTest {
 
     @BeforeEach
     void reset() {
-        jdbc.update("TRUNCATE orders, jobs, stock_reservations, products");
+        jdbc.update("TRUNCATE order_items, orders, jobs, stock_reservations, products");
         gateway.reset();
         mail.reset();
         token = registerAndLogIn("ada-" + UUID.randomUUID() + "@example.com");
@@ -104,25 +104,37 @@ class OrderPipelineTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void productOrderIsFulfilledAndKeepsItsStock() {
+    void multiItemOrderIsFulfilledAndKeepsItsStock() {
         String adminToken = logIn(ADMIN_EMAIL, ADMIN_PASSWORD);
-        Map<?, ?> kettle = http.post().uri("/api/admin/products")
-                .header("Authorization", "Bearer " + adminToken)
-                .body(Map.of("name", "Kettle", "priceCents", 3499, "stock", 10))
-                .retrieve()
-                .body(Map.class);
-        String kettleId = (String) kettle.get("id");
+        String kettleId = createProduct(adminToken, "Kettle", 3499, 10);
+        String mugId = createProduct(adminToken, "Mug", 899, 10);
 
         OrderResponse placed = http.post().uri("/api/orders")
                 .header("Authorization", "Bearer " + token)
-                .body(Map.of("productId", kettleId, "quantity", 2))
+                .body(Map.of("items", List.of(
+                        Map.of("productId", kettleId, "quantity", 2),
+                        Map.of("productId", mugId, "quantity", 3))))
                 .retrieve()
                 .body(OrderResponse.class);
-        assertThat(placed.amountCents()).isEqualTo(6998);
+        assertThat(placed.amountCents()).isEqualTo(2 * 3499 + 3 * 899);
+        assertThat(placed.items()).hasSize(2);
 
         await().atMost(WAIT).until(() -> get(placed.id()).status() == OrderStatus.FULFILLED);
-        Map<?, ?> after = http.get().uri("/api/products/{id}", kettleId).retrieve().body(Map.class);
-        assertThat(after.get("stock")).isEqualTo(8);
+        assertThat(stockOf(kettleId)).isEqualTo(8);
+        assertThat(stockOf(mugId)).isEqualTo(7);
+    }
+
+    private String createProduct(String adminToken, String name, long priceCents, int stock) {
+        Map<?, ?> product = http.post().uri("/api/admin/products")
+                .header("Authorization", "Bearer " + adminToken)
+                .body(Map.of("name", name, "priceCents", priceCents, "stock", stock))
+                .retrieve()
+                .body(Map.class);
+        return (String) product.get("id");
+    }
+
+    private Object stockOf(String productId) {
+        return http.get().uri("/api/products/{id}", productId).retrieve().body(Map.class).get("stock");
     }
 
     @Test

@@ -20,6 +20,8 @@ Base package: com.aadil.shopqueue
   feature package. job/ never imports security/; order/ and security/ don't import
   each other (order/ reads the caller from the JWT's claims).
 - catalog/ imports no other feature; order/ may call catalog's InventoryService.
+- order_items is the source of truth for what an order bought (unit price fixed at
+  purchase). orders.product_id/quantity are deprecated, kept only for one-line orders.
 - Writes are hand-written native SQL, EXCEPT catalog's Product: it's written through
   JPA so @Version gives optimistic locking. Stock changes run in OptimisticRetry
   (fresh transaction per attempt); reserve/release are idempotent per order via
