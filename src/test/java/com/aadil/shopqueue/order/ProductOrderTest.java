@@ -54,7 +54,7 @@ class ProductOrderTest extends PostgresIntegrationTest {
 
     @BeforeEach
     void cleanTables() {
-        jdbc.update("TRUNCATE orders, jobs, stock_reservations, products");
+        jdbc.update("TRUNCATE order_items, orders, jobs, stock_reservations, products");
         gateway.reset();
     }
 

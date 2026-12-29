@@ -89,8 +89,8 @@ An `amountCents` over `1000000` shows a declined card.
 | `POST /api/admin/products` | Admin | Create a product (`name`, `priceCents`, `stock`). |
 | `PUT /api/admin/products/{id}` | Admin | Update it. Send back the `version` you read; 409 if the product changed since. |
 | `DELETE /api/admin/products/{id}` | Admin | Archive it: it leaves the catalog and can't be ordered. |
-| `POST /api/orders` | Customer, admin | Place an order: either `productId` + `quantity` (priced by the server, stock reserved) or `amountCents` alone. The email comes from the token. 201 for a new order; 200 if this customer's `Idempotency-Key` matched an existing order; 409 if out of stock; 422 for an unknown product, or a reused key for a different order; 503 if the queue is down (nothing is saved). |
-| `GET /api/orders/{id}` | Owner, admin | The order, its status, and when each step finished. 404 for someone else's order. |
+| `POST /api/orders` | Customer, admin | Place an order with `items: [{productId, quantity}, …]`, priced by the server with the stock reserved for every line, or nothing at all if any line is short. The older forms still work: `productId` + `quantity` (a one-line order) or `amountCents` alone (no items). The email comes from the token. 201 for a new order; 200 if this customer's `Idempotency-Key` matched an existing order; 409 if out of stock; 422 for an unknown product, or a reused key for a different order; 503 if the queue is down (nothing is saved). |
+| `GET /api/orders/{id}` | Owner, admin | The order, its `items` (each with the unit price at purchase and the line total), its status, and when each step finished. 404 for someone else's order. |
 | `GET /api/admin/jobs?status=FAILED&type=…&limit=…` | Admin | List jobs, newest activity first. Both filters optional; `limit` defaults to 50, max 200. |
 | `POST /api/admin/jobs/{id}/retry` | Admin | Put a `FAILED` job back in the queue with a fresh set of attempts. 409 if the job isn't `FAILED`. |
 | `POST /api/jobs` | Service | Enqueue a job. Optional `idempotencyKey`, `maxAttempts`, `delaySeconds`. |
@@ -132,11 +132,16 @@ The job queue and the stock count handle concurrency in opposite ways, on purpos
 
 The details that keep it exact:
 
-- **Up to 10 attempts.** Each lost race means another buyer's change committed, so a buyer runs
-  out of rivals, or of stock, before running out of attempts. Nobody is wrongly told "sold out".
-- **Reservation and order are saved in one transaction,** so neither exists without the other.
-  The order's amount is the product's price times the quantity at that moment.
-- **A `stock_reservations` row per order** makes stock changes safe to repeat. A retried request
+- **Up to 10 attempts.** A buyer only loses a race when a rival's order commits first, so it can
+  lose at most as many times as there are rivals who succeed: no more than the units in stock, and
+  no more than the other buyers. With fewer than 10 of either, nobody is wrongly refused.
+- **Stock for a multi-item order is taken in product-id order,** whatever order the customer
+  listed the items in. Each stock update holds its row lock until commit, so two orders taking the
+  same products in opposite orders could otherwise deadlock.
+- **Reservations, order and line items are saved in one transaction,** so none exists without the
+  others. Each line records its unit price at that moment, and the order's amount is the sum of its
+  lines, so a later price change never alters an order that was already placed.
+- **A `stock_reservations` row per order line** makes stock changes safe to repeat. A retried request
   can't reserve twice, and a re-run job can't release twice.
 - **Stock goes back when payment fails,** in the same transaction that marks the order
   `PAYMENT_FAILED`.
@@ -241,17 +246,20 @@ The suite includes:
 
 - Concurrency tests: 8 workers claiming 200 jobs, follow-ups racing on the same order,
   simultaneous requests with one idempotency key, 8 simultaneous registrations of one email,
-  20 customers buying the last 5 units (exactly 5 succeed and stock ends at 0), and 8 threads
-  releasing the same order's stock (it comes back once).
+  20 customers buying the last 5 units (exactly 5 succeed and stock ends at 0), 8 threads
+  releasing the same order's stock (it comes back once), and multi-item orders taking the same two
+  products in opposite orders (no deadlock, no overselling).
 - Security tests with real tokens: who may call what, and garbage, expired, forged and
   wrong-issuer tokens all refused.
 - An end-to-end test: a customer registers and logs in over HTTP, then a real worker runs the
   whole pipeline while the payment stub fails twice and the email stub fails once. A second case
-  has an admin create a product over HTTP, and a customer order it and get it `FULFILLED`. The order still ends `FULFILLED`, with exactly one charge and one email.
+  has an admin create two products over HTTP, and a customer place a multi-item order for them
+  and get it `FULFILLED`. The order still ends `FULFILLED`, with exactly one charge and one email.
 
 ## Known limitations
 
-- An order holds one product. Multi-item orders come next (roadmap 1.3).
+- Optimistic locking has a cost on a very hot product: with 10 or more buyers racing for it at once,
+  an unlucky one can run out of retries and get a 409 ("try again") while stock remains.
 - Stock is released only when payment fails; there's no cancellation yet.
 - If stock runs out in the moment between the early check and the reservation, the order is
   refused, but its charge job was already queued. That job never finds the order and ends `FAILED`

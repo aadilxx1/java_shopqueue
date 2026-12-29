@@ -1,6 +1,8 @@
 package com.aadil.shopqueue.order;
 
 import com.aadil.shopqueue.catalog.InventoryService;
+import com.aadil.shopqueue.catalog.StockLine;
+import com.aadil.shopqueue.catalog.StockReservationResult;
 import com.aadil.shopqueue.client.JobQueueClient;
 import com.aadil.shopqueue.common.OptimisticRetry;
 import java.nio.charset.StandardCharsets;
@@ -22,13 +24,15 @@ public class OrderService {
     private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
     private final OrderRepository orders;
+    private final OrderItemRepository items;
     private final JobQueueClient queue;
     private final InventoryService inventory;
     private final TransactionTemplate tx;
 
-    public OrderService(OrderRepository orders, JobQueueClient queue, InventoryService inventory,
-                        PlatformTransactionManager transactionManager) {
+    public OrderService(OrderRepository orders, OrderItemRepository items, JobQueueClient queue,
+                        InventoryService inventory, PlatformTransactionManager transactionManager) {
         this.orders = orders;
+        this.items = items;
         this.queue = queue;
         this.inventory = inventory;
         this.tx = new TransactionTemplate(transactionManager);
@@ -55,9 +59,10 @@ public class OrderService {
      * a retried request gets the same order and the same charge job instead of a second
      * charge, while two customers using the same key still get separate orders.
      *
-     * <p>For a product order, the stock is reserved in the same transaction as the order
-     * insert, so neither exists without the other, and the amount is the product's price
-     * times the quantity at that moment. Losing an optimistic-locking race on the stock
+     * <p>For an order with items, every line's stock is reserved in the same transaction as
+     * the order and its lines, so none of them exists without the others; if any product is
+     * short, nothing is reserved. Each line records its unit price at that moment and the
+     * order's amount is the sum of the lines. Losing an optimistic-locking race on stock
      * retries the whole transaction (see {@link InventoryService#MAX_ATTEMPTS}).
      *
      * @param idempotencyKey optional; null always creates a new order
@@ -75,24 +80,31 @@ public class OrderService {
             }
         }
 
-        if (request.isForProduct()) {
+        List<StockLine> lines = request.lines();
+        if (!lines.isEmpty()) {
             // Cheap early check, so an order that can't succeed doesn't leave a charge job behind.
-            inventory.quote(request.productId(), request.quantity());
+            inventory.quote(lines);
         }
 
         queue.enqueue(OrderJobs.forOrder(OrderJobs.CHARGE_PAYMENT, id));
         return OptimisticRetry.run(InventoryService.MAX_ATTEMPTS, () -> tx.execute(status -> {
-            long amountCents = request.isForProduct()
-                    ? inventory.reserve(id, request.productId(), request.quantity()).totalCents()
-                    : request.amountCents();
+            List<StockReservationResult> priced = lines.isEmpty() ? List.of() : inventory.reserve(id, lines);
+            long amountCents = lines.isEmpty()
+                    ? request.amountCents()
+                    : priced.stream().mapToLong(StockReservationResult::totalCents).reduce(0, Math::addExact);
+            // Kept for older clients: one-line orders also fill the deprecated product/quantity columns.
+            StockLine single = lines.size() == 1 ? lines.getFirst() : null;
             int inserted = orders.insertUnlessExists(id, caller.customerId(), caller.email(), amountCents,
-                    idempotencyKey, request.productId(), request.quantity());
-            ShopOrder order = orders.findById(id).orElseThrow();
+                    idempotencyKey, single == null ? null : single.productId(), single == null ? null : single.quantity());
             if (inserted == 0) {
                 // A concurrent request with the same key won the insert (and the reservation).
-                return replay(order, request, idempotencyKey);
+                return replay(orders.findById(id).orElseThrow(), request, idempotencyKey);
             }
-            return new PlaceResult(OrderResponse.from(order), true);
+            for (int i = 0; i < priced.size(); i++) {
+                StockReservationResult line = priced.get(i);
+                items.insert(id, i + 1, line.productId(), line.quantity(), line.unitPriceCents());
+            }
+            return new PlaceResult(response(orders.findById(id).orElseThrow()), true);
         }));
     }
 
@@ -102,15 +114,21 @@ public class OrderService {
                 .getBytes(StandardCharsets.UTF_8));
     }
 
-    private static PlaceResult replay(ShopOrder order, PlaceOrderRequest request, String idempotencyKey) {
+    private PlaceResult replay(ShopOrder order, PlaceOrderRequest request, String idempotencyKey) {
         // The id already encodes the customer, so only what was ordered can differ.
-        boolean sameOrder = request.isForProduct()
-                ? request.productId().equals(order.getProductId()) && request.quantity().equals(order.getQuantity())
-                : order.getProductId() == null && order.getAmountCents() == request.amountCents();
+        List<OrderItem> lines = items.findByOrder(order.getId());
+        List<StockLine> ordered = lines.stream().map(l -> new StockLine(l.getProductId(), l.getQuantity())).toList();
+        boolean sameOrder = request.lines().isEmpty()
+                ? lines.isEmpty() && order.getAmountCents() == request.amountCents()
+                : new java.util.HashSet<>(ordered).equals(new java.util.HashSet<>(request.lines()));
         if (!sameOrder) {
             throw new IdempotencyKeyReusedException(idempotencyKey);
         }
-        return new PlaceResult(OrderResponse.from(order), false);
+        return new PlaceResult(OrderResponse.from(order, lines), false);
+    }
+
+    private OrderResponse response(ShopOrder order) {
+        return OrderResponse.from(order, items.findByOrder(order.getId()));
     }
 
     /**
@@ -123,7 +141,7 @@ public class OrderService {
         if (!caller.canSee(order)) {
             throw new OrderNotFoundException(id);
         }
-        return OrderResponse.from(order);
+        return response(order);
     }
 
     /**

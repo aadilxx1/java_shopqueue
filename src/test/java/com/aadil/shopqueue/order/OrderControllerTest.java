@@ -64,7 +64,7 @@ class OrderControllerTest extends PostgresIntegrationTest {
 
     @BeforeEach
     void cleanTables() {
-        jdbc.update("TRUNCATE orders, jobs, stock_reservations, products");
+        jdbc.update("TRUNCATE order_items, orders, jobs, stock_reservations, products");
     }
 
     // --- placing ---------------------------------------------------------
@@ -146,13 +146,36 @@ class OrderControllerTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void orderMustBeEitherAnAmountOrAProduct() throws Exception {
+    void multiItemOrderReturnsItsLines() throws Exception {
+        UUID kettle = products.create(new ProductRequests.Create("Kettle", 3499L, 10)).id();
+        UUID mug = products.create(new ProductRequests.Create("Mug", 899L, 10)).id();
+
+        place("""
+                {"items": [{"productId": "%s", "quantity": 1}, {"productId": "%s", "quantity": 4}]}
+                """.formatted(kettle, mug), as(ADA, "ada@example.com"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.amountCents").value(3499 + 4 * 899))
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[1].productId").value(mug.toString()))
+                .andExpect(jsonPath("$.items[1].unitPriceCents").value(899))
+                .andExpect(jsonPath("$.items[1].lineTotalCents").value(3596));
+    }
+
+    @Test
+    void orderMustBeExactlyOneKindAndWellFormed() throws Exception {
         UUID kettle = UUID.randomUUID();
+        String item = "{\"productId\": \"%s\", \"quantity\": 1}".formatted(kettle);
         for (String body : new String[] {
                 "{\"amountCents\": 100, \"productId\": \"%s\", \"quantity\": 1}".formatted(kettle),
+                "{\"amountCents\": 100, \"items\": [%s]}".formatted(item),
                 "{\"productId\": \"%s\"}".formatted(kettle),
                 "{\"quantity\": 1}",
-                "{\"productId\": \"%s\", \"quantity\": 0}".formatted(kettle)}) {
+                "{\"productId\": \"%s\", \"quantity\": 0}".formatted(kettle),
+                "{\"items\": []}",
+                "{\"items\": [null]}",
+                "{\"items\": [{\"productId\": \"%s\", \"quantity\": 0}]}".formatted(kettle),
+                "{\"items\": [{\"quantity\": 1}]}",
+                "{\"items\": [%s, %s]}".formatted(item, item)}) {
             place(body, as(ADA, "ada@example.com")).andExpect(status().isBadRequest());
         }
         assertThat(orderCount()).isZero();

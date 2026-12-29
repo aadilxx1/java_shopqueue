@@ -1,6 +1,7 @@
 package com.aadil.shopqueue.order;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public record OrderResponse(
@@ -8,7 +9,10 @@ public record OrderResponse(
         UUID customerId,
         String customerEmail,
         long amountCents,
+        List<OrderItemResponse> items,
+        /** Deprecated: set only for one-line orders. Use {@code items}. */
         UUID productId,
+        /** Deprecated: set only for one-line orders. Use {@code items}. */
         Integer quantity,
         OrderStatus status,
         String paymentId,
@@ -22,12 +26,14 @@ public record OrderResponse(
         Instant createdAt,
         Instant updatedAt) {
 
-    static OrderResponse from(ShopOrder order) {
+    /** @param items the order's lines; empty for an amount-only order */
+    static OrderResponse from(ShopOrder order, List<OrderItem> items) {
         return new OrderResponse(
                 order.getId(),
                 order.getCustomerId(),
                 order.getCustomerEmail(),
                 order.getAmountCents(),
+                items.stream().map(OrderItemResponse::from).toList(),
                 order.getProductId(),
                 order.getQuantity(),
                 order.getStatus(),

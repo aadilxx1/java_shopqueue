@@ -62,7 +62,7 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
 
     @BeforeEach
     void reset() {
-        jdbc.update("TRUNCATE orders, jobs");
+        jdbc.update("TRUNCATE order_items, orders, jobs");
         gateway.reset();
     }
 

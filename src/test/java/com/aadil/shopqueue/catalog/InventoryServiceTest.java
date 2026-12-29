@@ -80,7 +80,7 @@ class InventoryServiceTest extends PostgresIntegrationTest {
         products.archive(product);
 
         assertThatThrownBy(() -> reserve(UUID.randomUUID(), product, 1)).isInstanceOf(ProductNotFoundException.class);
-        assertThatThrownBy(() -> inventory.quote(product, 1)).isInstanceOf(ProductNotFoundException.class);
+        assertThatThrownBy(() -> inventory.quote(List.of(new StockLine(product, 1)))).isInstanceOf(ProductNotFoundException.class);
     }
 
     @Test

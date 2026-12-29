@@ -1,6 +1,10 @@
 package com.aadil.shopqueue.catalog;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -16,11 +20,21 @@ import org.springframework.transaction.annotation.Transactional;
 public class InventoryService {
 
     /**
-     * Enough attempts that a buyer is never wrongly turned away: each lost race means
-     * someone else's stock change committed, so with fewer units in stock than this, a
-     * buyer runs out of rivals (or of stock) before running out of attempts.
+     * A buyer only loses a race when a rival's stock change commits, so it can lose at most
+     * as many times as there are rivals who succeed: no more than the units in stock, and no
+     * more than the other buyers. With fewer than this many of either, nobody is wrongly
+     * turned away. Under heavier contention on one product, an unlucky buyer can run out of
+     * attempts and get a retryable conflict while stock remains: the known cost of optimistic
+     * locking on a hot row.
      */
     public static final int MAX_ATTEMPTS = 10;
+
+    /**
+     * Products are always updated in this order. Each stock UPDATE holds its row lock until
+     * commit, so two multi-item orders taking the same products in opposite orders could
+     * otherwise deadlock.
+     */
+    private static final Comparator<StockLine> LOCK_ORDER = Comparator.comparing(StockLine::productId);
 
     private final ProductRepository products;
     private final StockReservationRepository reservations;
@@ -31,56 +45,84 @@ public class InventoryService {
     }
 
     /**
-     * Price and availability right now, without holding anything. Lets callers reject a
-     * doomed order before doing anything expensive; {@link #reserve} re-checks for real.
+     * Prices and availability right now, without holding anything, in the order given.
+     * Lets callers reject a doomed order cheaply; {@link #reserve} re-checks for real.
      *
-     * @throws ProductNotFoundException missing or archived
-     * @throws OutOfStockException      not enough left
+     * @throws ProductNotFoundException a product is missing or archived
+     * @throws OutOfStockException      a product doesn't have enough left
      */
     @Transactional(readOnly = true)
-    public StockReservationResult quote(UUID productId, int quantity) {
-        Product product = activeProduct(productId);
-        if (quantity > product.getStock()) {
-            throw new OutOfStockException(productId, quantity, product.getStock());
+    public List<StockReservationResult> quote(List<StockLine> lines) {
+        List<StockReservationResult> quotes = new ArrayList<>();
+        for (StockLine line : lines) {
+            Product product = activeProduct(line.productId());
+            if (line.quantity() > product.getStock()) {
+                throw new OutOfStockException(line.productId(), line.quantity(), product.getStock());
+            }
+            quotes.add(new StockReservationResult(line.productId(), line.quantity(), product.getPriceCents()));
         }
-        return new StockReservationResult(productId, quantity, product.getPriceCents());
+        return quotes;
     }
 
     /**
-     * Takes {@code quantity} units for this order. Calling it again for the same order
-     * takes nothing more and returns the original reservation.
+     * Takes every line's stock for this order, or none of it: if any product is missing or
+     * short, the exception rolls back the caller's whole transaction. Calling it again for
+     * the same order takes nothing more and returns the original reservation.
      *
-     * @throws ProductNotFoundException missing or archived
-     * @throws OutOfStockException      not enough left (nothing is changed)
+     * @return one result per line, in the order given, priced as of now
+     * @throws ProductNotFoundException a product is missing or archived
+     * @throws OutOfStockException      a product doesn't have enough left
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public StockReservationResult reserve(UUID orderId, UUID productId, int quantity) {
-        Product product = activeProduct(productId);
-        if (reservations.insertUnlessExists(orderId, productId, quantity) == 0) {
-            StockReservation existing = reservations.findById(orderId).orElseThrow();
-            return new StockReservationResult(existing.getProductId(), existing.getQuantity(), product.getPriceCents());
+    public List<StockReservationResult> reserve(UUID orderId, List<StockLine> lines) {
+        Map<UUID, StockReservationResult> byProduct = new HashMap<>();
+        boolean alreadyReserved = false;
+        for (StockLine line : lines.stream().sorted(LOCK_ORDER).toList()) {
+            Product product = activeProduct(line.productId());
+            if (alreadyReserved || reservations.insertUnlessExists(orderId, line.productId(), line.quantity()) == 0) {
+                alreadyReserved = true; // a retried request: the first attempt already took the stock
+            } else {
+                product.take(line.quantity());
+                products.saveAndFlush(product); // UPDATE ... WHERE version = ?: a concurrent change makes this throw
+            }
+            byProduct.put(line.productId(),
+                    new StockReservationResult(line.productId(), line.quantity(), product.getPriceCents()));
         }
-        product.take(quantity);
-        products.saveAndFlush(product); // UPDATE ... WHERE version = ?: a concurrent change makes this throw
-        return new StockReservationResult(productId, quantity, product.getPriceCents());
+        if (alreadyReserved) {
+            return existing(orderId);
+        }
+        return lines.stream().map(line -> byProduct.get(line.productId())).toList();
+    }
+
+    /** One-line convenience for {@link #reserve(UUID, List)}. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public StockReservationResult reserve(UUID orderId, UUID productId, int quantity) {
+        return reserve(orderId, List.of(new StockLine(productId, quantity))).getFirst();
     }
 
     /**
-     * Gives the order's stock back, at most once however often it's called.
+     * Gives all of the order's stock back, at most once however often it's called.
      *
      * @return true if stock was returned by this call
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean release(UUID orderId) {
         List<StockReservation> released = reservations.markReleased(orderId);
-        if (released.isEmpty()) {
-            return false; // no reservation (an amount-only order) or already released
-        }
-        StockReservation reservation = released.getFirst();
-        Product product = products.findById(reservation.getProductId()).orElseThrow();
-        product.putBack(reservation.getQuantity());
-        products.saveAndFlush(product);
-        return true;
+        released.stream()
+                .sorted(Comparator.comparing(StockReservation::getProductId))
+                .forEach(reservation -> {
+                    Product product = products.findById(reservation.getProductId()).orElseThrow();
+                    product.putBack(reservation.getQuantity());
+                    products.saveAndFlush(product);
+                });
+        return !released.isEmpty();
+    }
+
+    private List<StockReservationResult> existing(UUID orderId) {
+        return reservations.findByOrder(orderId).stream()
+                .map(r -> new StockReservationResult(r.getProductId(), r.getQuantity(),
+                        products.findById(r.getProductId()).map(Product::getPriceCents).orElse(0L)))
+                .toList();
     }
 
     private Product activeProduct(UUID productId) {
