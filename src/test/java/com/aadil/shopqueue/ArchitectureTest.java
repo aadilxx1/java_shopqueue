@@ -64,11 +64,29 @@ class ArchitectureTest {
             .should().dependOnClassesThat().resideInAnyPackage("..order..", "com.aadil.shopqueue.security..")
             .allowEmptyShould(true);
 
+    /**
+     * The catalog is a building block: orders use it, it uses nobody. (order/ may call
+     * catalog/'s InventoryService directly; both are plain database work in one process.)
+     */
+    @ArchTest
+    static final ArchRule catalogDependsOnNoOtherFeature = noClasses()
+            .that().resideInAPackage("..catalog..")
+            .should().dependOnClassesThat()
+            .resideInAnyPackage("..job..", "..worker..", "..client..", "..order..", "com.aadil.shopqueue.security..")
+            .allowEmptyShould(true);
+
+    @ArchTest
+    static final ArchRule queueDoesNotDependOnCatalog = noClasses()
+            .that().resideInAnyPackage("..job..", "..worker..", "..client..")
+            .should().dependOnClassesThat().resideInAPackage("..catalog..")
+            .allowEmptyShould(true);
+
     /** common/ is shared by every feature, so it can't depend on any of them. */
     @ArchTest
     static final ArchRule commonDependsOnNoFeature = noClasses()
             .that().resideInAPackage("..common..")
             .should().dependOnClassesThat()
-            .resideInAnyPackage("..job..", "..worker..", "..client..", "..order..", "com.aadil.shopqueue.security..")
+            .resideInAnyPackage("..job..", "..worker..", "..client..", "..order..", "..catalog..",
+                    "com.aadil.shopqueue.security..")
             .allowEmptyShould(true);
 }

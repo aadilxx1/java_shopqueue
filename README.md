@@ -85,7 +85,11 @@ An `amountCents` over `1000000` shows a declined card.
 |---|---|---|
 | `POST /api/auth/register` | Anyone | Create a `CUSTOMER` account (`email`, `password` of 8–72 characters). 409 if the email is taken. |
 | `POST /api/auth/login` | Anyone | Returns a bearer token (JWT, valid 1 hour). 401 for a wrong email or password, without saying which. |
-| `POST /api/orders` | Customer, admin | Place an order (`amountCents`; the email comes from the token). 201 for a new order; 200 if this customer's `Idempotency-Key` matched an existing order; 422 if they used that key for a different amount; 503 if the queue is down (nothing is saved). |
+| `GET /api/products` · `/{id}` | Anyone | The catalog: active products by name, with price and stock. |
+| `POST /api/admin/products` | Admin | Create a product (`name`, `priceCents`, `stock`). |
+| `PUT /api/admin/products/{id}` | Admin | Update it. Send back the `version` you read; 409 if the product changed since. |
+| `DELETE /api/admin/products/{id}` | Admin | Archive it: it leaves the catalog and can't be ordered. |
+| `POST /api/orders` | Customer, admin | Place an order: either `productId` + `quantity` (priced by the server, stock reserved) or `amountCents` alone. The email comes from the token. 201 for a new order; 200 if this customer's `Idempotency-Key` matched an existing order; 409 if out of stock; 422 for an unknown product, or a reused key for a different order; 503 if the queue is down (nothing is saved). |
 | `GET /api/orders/{id}` | Owner, admin | The order, its status, and when each step finished. 404 for someone else's order. |
 | `GET /api/admin/jobs?status=FAILED&type=…&limit=…` | Admin | List jobs, newest activity first. Both filters optional; `limit` defaults to 50, max 200. |
 | `POST /api/admin/jobs/{id}/retry` | Admin | Put a `FAILED` job back in the queue with a fresh set of attempts. 409 if the job isn't `FAILED`. |
@@ -114,6 +118,31 @@ Errors use RFC 7807 problem details, including 401 (not logged in, or a bad toke
   service with only that secret in common.
 - **No default secrets.** The app refuses to start without a JWT secret and service token of at
   least 32 bytes.
+
+## Stock and optimistic locking
+
+The job queue and the stock count handle concurrency in opposite ways, on purpose.
+
+- **Jobs lock pessimistically.** A worker locks rows as it claims them (`FOR UPDATE SKIP LOCKED`),
+  and everyone else skips them. That suits a queue: there's always other work to take instead.
+- **Stock locks optimistically.** Nobody locks anything. Each `Product` has a JPA `@Version`, so
+  saving it runs `UPDATE … WHERE id = ? AND version = ?`. If someone else changed the row first,
+  no row matches, Hibernate throws, and the order retries the whole transaction with fresh data.
+  That suits stock: buyers rarely collide, and when they do, everyone needs that exact row.
+
+The details that keep it exact:
+
+- **Up to 10 attempts.** Each lost race means another buyer's change committed, so a buyer runs
+  out of rivals, or of stock, before running out of attempts. Nobody is wrongly told "sold out".
+- **Reservation and order are saved in one transaction,** so neither exists without the other.
+  The order's amount is the product's price times the quantity at that moment.
+- **A `stock_reservations` row per order** makes stock changes safe to repeat. A retried request
+  can't reserve twice, and a re-run job can't release twice.
+- **Stock goes back when payment fails,** in the same transaction that marks the order
+  `PAYMENT_FAILED`.
+- **The database is the last line of defence:** `CHECK (stock >= 0)`.
+- **Admins edit with the version they read.** An edit made from a stale copy, say after an order
+  took stock, gets a 409 instead of silently putting the stock back.
 
 ## How the queue stays correct
 
@@ -157,6 +186,7 @@ com.aadil.shopqueue
 ├── job/      the queue: jobs table, REST API, reaper, retry backoff (knows nothing about orders)
 ├── client/   JobQueueClient over HTTP, with its own DTOs (extractable as a library)
 ├── worker/   polls the queue, runs JobHandlers, sends heartbeats, shuts down cleanly
+├── catalog/  products and stock: catalog API, admin management, reservations (optimistic locking)
 ├── order/    orders table and API, the four job handlers, the sweeper, payment and email stubs
 ├── security/ customer accounts, login and JWTs, the service token, who may call what
 └── common/   shared helpers (failure injection for the stubs)
@@ -165,7 +195,8 @@ com.aadil.shopqueue
 The arrows only point one way. `worker/`, `client/` and `order/` never import `job/`; they talk to
 the queue over HTTP through `JobQueueClient`. `job/` never imports `order/` or `security/`, and
 `order/` and `security/` don't import each other (`order/` reads the caller from the token's
-claims). These rules are
+claims). `order/` calls `catalog/`'s `InventoryService` directly; `catalog/` imports no other
+feature. These rules are
 enforced by an [ArchUnit test](src/test/java/com/aadil/shopqueue/ArchitectureTest.java), so splitting
 the queue into its own service later mostly means changing `shopqueue.queue-client.base-url`.
 
@@ -209,14 +240,22 @@ PostgreSQL 17, so `SKIP LOCKED`, the constraints and the triggers behave as they
 The suite includes:
 
 - Concurrency tests: 8 workers claiming 200 jobs, follow-ups racing on the same order,
-  simultaneous requests with one idempotency key, and 8 simultaneous registrations of one email.
+  simultaneous requests with one idempotency key, 8 simultaneous registrations of one email,
+  20 customers buying the last 5 units (exactly 5 succeed and stock ends at 0), and 8 threads
+  releasing the same order's stock (it comes back once).
 - Security tests with real tokens: who may call what, and garbage, expired, forged and
   wrong-issuer tokens all refused.
 - An end-to-end test: a customer registers and logs in over HTTP, then a real worker runs the
-  whole pipeline while the payment stub fails twice and the email stub fails once. The order still ends `FULFILLED`, with exactly one charge and one email.
+  whole pipeline while the payment stub fails twice and the email stub fails once. A second case
+  has an admin create a product over HTTP, and a customer order it and get it `FULFILLED`. The order still ends `FULFILLED`, with exactly one charge and one email.
 
 ## Known limitations
 
+- An order holds one product. Multi-item orders come next (roadmap 1.3).
+- Stock is released only when payment fails; there's no cancellation yet.
+- If stock runs out in the moment between the early check and the reservation, the order is
+  refused, but its charge job was already queued. That job never finds the order and ends `FAILED`
+  without charging anyone.
 - Login tokens can't be revoked before they expire (1 hour), and there are no refresh tokens.
 - The service token is one static shared secret; rotating it means restarting with a new value.
 - Orders placed before accounts existed (migration V5) have no customer; only admins can see them.

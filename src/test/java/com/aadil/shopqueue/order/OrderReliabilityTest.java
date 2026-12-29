@@ -35,7 +35,7 @@ class OrderReliabilityTest extends PostgresIntegrationTest {
 
     private static final Duration STALE_AFTER = Duration.ofMinutes(10);
     private static final int MAX_REDRIVES = 3;
-    private static final PlaceOrderRequest ORDER = new PlaceOrderRequest(1999L);
+    private static final PlaceOrderRequest ORDER = PlaceOrderRequest.forAmount(1999L);
 
     @MockitoBean
     JobQueueClient queue;

@@ -10,7 +10,7 @@ External services (payment gateway, email) are stubs that can fail on purpose.
 Base package: com.aadil.shopqueue
 
 ## Architecture rules
-- Package by feature: job/, worker/, client/, order/, security/, common/
+- Package by feature: job/, worker/, client/, catalog/, order/, security/, common/
 - worker/ must NEVER import from job/. Workers use JobQueueClient only.
 - client/ must NEVER import from job/. It has its own DTOs (NewJob, QueuedJob)
   so it can be extracted into a separate library later.
@@ -19,6 +19,11 @@ Base package: com.aadil.shopqueue
 - worker/ and client/ must NEVER import from order/ or security/. common/ imports no
   feature package. job/ never imports security/; order/ and security/ don't import
   each other (order/ reads the caller from the JWT's claims).
+- catalog/ imports no other feature; order/ may call catalog's InventoryService.
+- Writes are hand-written native SQL, EXCEPT catalog's Product: it's written through
+  JPA so @Version gives optimistic locking. Stock changes run in OptimisticRetry
+  (fresh transaction per attempt); reserve/release are idempotent per order via
+  stock_reservations.
 - Security: customers use JWT bearer tokens; /api/jobs/** needs the X-Service-Token
   shared secret; /api/admin/** needs ADMIN. New endpoints must be added to
   SecurityConfiguration explicitly: anything unlisted is denied.

@@ -1,6 +1,8 @@
 package com.aadil.shopqueue.order;
 
+import com.aadil.shopqueue.catalog.InventoryService;
 import com.aadil.shopqueue.client.JobQueueClient;
+import com.aadil.shopqueue.common.OptimisticRetry;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -21,11 +23,14 @@ public class OrderService {
 
     private final OrderRepository orders;
     private final JobQueueClient queue;
+    private final InventoryService inventory;
     private final TransactionTemplate tx;
 
-    public OrderService(OrderRepository orders, JobQueueClient queue, PlatformTransactionManager transactionManager) {
+    public OrderService(OrderRepository orders, JobQueueClient queue, InventoryService inventory,
+                        PlatformTransactionManager transactionManager) {
         this.orders = orders;
         this.queue = queue;
+        this.inventory = inventory;
         this.tx = new TransactionTemplate(transactionManager);
     }
 
@@ -50,8 +55,15 @@ public class OrderService {
      * a retried request gets the same order and the same charge job instead of a second
      * charge, while two customers using the same key still get separate orders.
      *
+     * <p>For a product order, the stock is reserved in the same transaction as the order
+     * insert, so neither exists without the other, and the amount is the product's price
+     * times the quantity at that moment. Losing an optimistic-locking race on the stock
+     * retries the whole transaction (see {@link InventoryService#MAX_ATTEMPTS}).
+     *
      * @param idempotencyKey optional; null always creates a new order
-     * @throws IdempotencyKeyReusedException this customer already used the key for a different amount
+     * @throws IdempotencyKeyReusedException this customer already used the key for a different order
+     * @throws com.aadil.shopqueue.catalog.ProductNotFoundException the product is missing or archived
+     * @throws com.aadil.shopqueue.catalog.OutOfStockException      not enough stock
      */
     public PlaceResult place(OrderCaller caller, PlaceOrderRequest request, String idempotencyKey) {
         UUID id = idempotencyKey == null ? UUID.randomUUID() : orderIdFor(caller.customerId(), idempotencyKey);
@@ -63,17 +75,25 @@ public class OrderService {
             }
         }
 
+        if (request.isForProduct()) {
+            // Cheap early check, so an order that can't succeed doesn't leave a charge job behind.
+            inventory.quote(request.productId(), request.quantity());
+        }
+
         queue.enqueue(OrderJobs.forOrder(OrderJobs.CHARGE_PAYMENT, id));
-        return tx.execute(status -> {
-            int inserted = orders.insertUnlessExists(
-                    id, caller.customerId(), caller.email(), request.amountCents(), idempotencyKey);
+        return OptimisticRetry.run(InventoryService.MAX_ATTEMPTS, () -> tx.execute(status -> {
+            long amountCents = request.isForProduct()
+                    ? inventory.reserve(id, request.productId(), request.quantity()).totalCents()
+                    : request.amountCents();
+            int inserted = orders.insertUnlessExists(id, caller.customerId(), caller.email(), amountCents,
+                    idempotencyKey, request.productId(), request.quantity());
             ShopOrder order = orders.findById(id).orElseThrow();
             if (inserted == 0) {
-                // A concurrent request with the same key won the insert.
+                // A concurrent request with the same key won the insert (and the reservation).
                 return replay(order, request, idempotencyKey);
             }
             return new PlaceResult(OrderResponse.from(order), true);
-        });
+        }));
     }
 
     /** Same customer and key always yield the same order id. Name-based (v3) UUID, namespaced to orders. */
@@ -83,8 +103,10 @@ public class OrderService {
     }
 
     private static PlaceResult replay(ShopOrder order, PlaceOrderRequest request, String idempotencyKey) {
-        // The id already encodes the customer, so only the amount can differ.
-        boolean sameOrder = order.getAmountCents() == request.amountCents();
+        // The id already encodes the customer, so only what was ordered can differ.
+        boolean sameOrder = request.isForProduct()
+                ? request.productId().equals(order.getProductId()) && request.quantity().equals(order.getQuantity())
+                : order.getProductId() == null && order.getAmountCents() == request.amountCents();
         if (!sameOrder) {
             throw new IdempotencyKeyReusedException(idempotencyKey);
         }
@@ -167,9 +189,16 @@ public class OrderService {
         orders.markPaid(id, paymentId);
     }
 
-    @Transactional
-    void markPaymentFailed(UUID id, String reason) {
-        orders.markPaymentFailed(id, reason);
+    /**
+     * Records the failure and gives any reserved stock back, in one transaction so neither
+     * happens without the other. Safe to repeat: the order and the release each change once.
+     */
+    void failPayment(UUID id, String reason) {
+        OptimisticRetry.run(InventoryService.MAX_ATTEMPTS, () -> tx.execute(status -> {
+            orders.markPaymentFailed(id, reason);
+            inventory.release(id);
+            return null;
+        }));
     }
 
     /** Safe to call again: idempotency keys make each follow-up a single job. */

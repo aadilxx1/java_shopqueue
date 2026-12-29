@@ -33,6 +33,12 @@ public class ShopOrder {
     @Column(name = "amount_cents")
     private long amountCents;
 
+    /** Null for orders placed by amount only. */
+    @Column(name = "product_id")
+    private UUID productId;
+
+    private Integer quantity;
+
     @Enumerated(EnumType.STRING)
     private OrderStatus status;
 
@@ -74,6 +80,8 @@ public class ShopOrder {
     public UUID getCustomerId() { return customerId; }
     public String getCustomerEmail() { return customerEmail; }
     public long getAmountCents() { return amountCents; }
+    public UUID getProductId() { return productId; }
+    public Integer getQuantity() { return quantity; }
     public OrderStatus getStatus() { return status; }
     public String getPaymentId() { return paymentId; }
     public String getFailureReason() { return failureReason; }

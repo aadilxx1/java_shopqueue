@@ -70,7 +70,7 @@ class OrderPipelineTest extends PostgresIntegrationTest {
 
     @BeforeEach
     void reset() {
-        jdbc.update("TRUNCATE orders, jobs");
+        jdbc.update("TRUNCATE orders, jobs, stock_reservations, products");
         gateway.reset();
         mail.reset();
         token = registerAndLogIn("ada-" + UUID.randomUUID() + "@example.com");
@@ -104,6 +104,28 @@ class OrderPipelineTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void productOrderIsFulfilledAndKeepsItsStock() {
+        String adminToken = logIn(ADMIN_EMAIL, ADMIN_PASSWORD);
+        Map<?, ?> kettle = http.post().uri("/api/admin/products")
+                .header("Authorization", "Bearer " + adminToken)
+                .body(Map.of("name", "Kettle", "priceCents", 3499, "stock", 10))
+                .retrieve()
+                .body(Map.class);
+        String kettleId = (String) kettle.get("id");
+
+        OrderResponse placed = http.post().uri("/api/orders")
+                .header("Authorization", "Bearer " + token)
+                .body(Map.of("productId", kettleId, "quantity", 2))
+                .retrieve()
+                .body(OrderResponse.class);
+        assertThat(placed.amountCents()).isEqualTo(6998);
+
+        await().atMost(WAIT).until(() -> get(placed.id()).status() == OrderStatus.FULFILLED);
+        Map<?, ?> after = http.get().uri("/api/products/{id}", kettleId).retrieve().body(Map.class);
+        assertThat(after.get("stock")).isEqualTo(8);
+    }
+
+    @Test
     void declinedOrderStopsAfterPayment() {
         OrderResponse placed = place(5_000_000);
 
@@ -121,9 +143,16 @@ class OrderPipelineTest extends PostgresIntegrationTest {
     }
 
     private String registerAndLogIn(String email) {
-        Map<String, String> credentials = Map.of("email", email, "password", "correct-horse-battery");
-        http.post().uri("/api/auth/register").body(credentials).retrieve().toBodilessEntity();
-        Map<?, ?> login = http.post().uri("/api/auth/login").body(credentials).retrieve().body(Map.class);
+        http.post().uri("/api/auth/register")
+                .body(Map.of("email", email, "password", "correct-horse-battery"))
+                .retrieve().toBodilessEntity();
+        return logIn(email, "correct-horse-battery");
+    }
+
+    private String logIn(String email, String password) {
+        Map<?, ?> login = http.post().uri("/api/auth/login")
+                .body(Map.of("email", email, "password", password))
+                .retrieve().body(Map.class);
         return (String) login.get("accessToken");
     }
 
