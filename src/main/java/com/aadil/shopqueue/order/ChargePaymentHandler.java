@@ -60,11 +60,11 @@ class ChargePaymentHandler implements JobHandler {
         } catch (PaymentDeclinedException e) {
             // Permanent: record it and complete the job, since retrying can't help.
             log.info("Order {} payment declined: {}", orderId, e.getMessage());
-            orders.markPaymentFailed(orderId, e.getMessage());
+            orders.failPayment(orderId, e.getMessage());
             return;
         } catch (RuntimeException e) {
             if (job.attempts() >= job.maxAttempts()) {
-                orders.markPaymentFailed(orderId,
+                orders.failPayment(orderId,
                         "Gave up after " + job.attempts() + " attempts: " + e.getMessage());
             }
             throw e; // transient: let the queue retry with backoff

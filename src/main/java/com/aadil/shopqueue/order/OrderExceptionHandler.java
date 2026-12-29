@@ -1,8 +1,11 @@
 package com.aadil.shopqueue.order;
 
+import com.aadil.shopqueue.catalog.OutOfStockException;
+import com.aadil.shopqueue.catalog.ProductNotFoundException;
 import com.aadil.shopqueue.client.JobQueueClientException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -16,6 +19,24 @@ class OrderExceptionHandler {
     @ExceptionHandler(OrderNotFoundException.class)
     ProblemDetail notFound(OrderNotFoundException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
+    }
+
+    /** The order names a product that doesn't exist or is archived: the request itself is wrong. */
+    @ExceptionHandler(ProductNotFoundException.class)
+    ProblemDetail unknownProduct(ProductNotFoundException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage());
+    }
+
+    @ExceptionHandler(OutOfStockException.class)
+    ProblemDetail outOfStock(OutOfStockException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+
+    /** Lost the race for stock on every attempt. Rare (see InventoryService.MAX_ATTEMPTS); retrying is safe. */
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    ProblemDetail stockContention(OptimisticLockingFailureException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT,
+                "Stock for this product is changing too fast right now; please try again");
     }
 
     @ExceptionHandler(IdempotencyKeyReusedException.class)

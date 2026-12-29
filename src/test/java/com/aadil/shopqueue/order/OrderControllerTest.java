@@ -13,6 +13,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.aadil.shopqueue.PostgresIntegrationTest;
+import com.aadil.shopqueue.catalog.ProductRequests;
+import com.aadil.shopqueue.catalog.ProductService;
 import com.aadil.shopqueue.client.JobQueueClient;
 import com.aadil.shopqueue.client.JobQueueClientException;
 import com.aadil.shopqueue.client.NewJob;
@@ -51,16 +53,18 @@ class OrderControllerTest extends PostgresIntegrationTest {
 
     private final MockMvc mvc;
     private final JdbcTemplate jdbc;
+    private final ProductService products;
 
     @Autowired
-    OrderControllerTest(MockMvc mvc, JdbcTemplate jdbc) {
+    OrderControllerTest(MockMvc mvc, JdbcTemplate jdbc, ProductService products) {
         this.mvc = mvc;
         this.jdbc = jdbc;
+        this.products = products;
     }
 
     @BeforeEach
     void cleanTables() {
-        jdbc.update("TRUNCATE orders, jobs");
+        jdbc.update("TRUNCATE orders, jobs, stock_reservations, products");
     }
 
     // --- placing ---------------------------------------------------------
@@ -116,6 +120,41 @@ class OrderControllerTest extends PostgresIntegrationTest {
                 .andExpect(header().string("WWW-Authenticate", "Bearer"))
                 .andExpect(jsonPath("$.status").value(401));
         mvc.perform(get("/api/orders/{id}", UUID.randomUUID())).andExpect(status().isUnauthorized());
+        assertThat(orderCount()).isZero();
+    }
+
+    @Test
+    void productOrderIsPricedFromTheCatalog() throws Exception {
+        UUID kettle = products.create(new ProductRequests.Create("Kettle", 3499L, 10)).id();
+
+        place("{\"productId\": \"%s\", \"quantity\": 2}".formatted(kettle), as(ADA, "ada@example.com"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.productId").value(kettle.toString()))
+                .andExpect(jsonPath("$.quantity").value(2))
+                .andExpect(jsonPath("$.amountCents").value(6998));
+    }
+
+    @Test
+    void unknownProductIs422AndOutOfStockIs409() throws Exception {
+        UUID kettle = products.create(new ProductRequests.Create("Kettle", 3499L, 1)).id();
+
+        place("{\"productId\": \"%s\", \"quantity\": 1}".formatted(UUID.randomUUID()), as(ADA, "ada@example.com"))
+                .andExpect(status().isUnprocessableEntity());
+        place("{\"productId\": \"%s\", \"quantity\": 2}".formatted(kettle), as(ADA, "ada@example.com"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("Only 1")));
+    }
+
+    @Test
+    void orderMustBeEitherAnAmountOrAProduct() throws Exception {
+        UUID kettle = UUID.randomUUID();
+        for (String body : new String[] {
+                "{\"amountCents\": 100, \"productId\": \"%s\", \"quantity\": 1}".formatted(kettle),
+                "{\"productId\": \"%s\"}".formatted(kettle),
+                "{\"quantity\": 1}",
+                "{\"productId\": \"%s\", \"quantity\": 0}".formatted(kettle)}) {
+            place(body, as(ADA, "ada@example.com")).andExpect(status().isBadRequest());
+        }
         assertThat(orderCount()).isZero();
     }
 

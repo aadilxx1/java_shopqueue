@@ -26,7 +26,7 @@ import org.springframework.security.web.SecurityFilterChain;
 /**
  * Who may call what:
  * <ul>
- *   <li>{@code POST /api/auth/register|login}, health: anyone</li>
+ *   <li>{@code POST /api/auth/register|login}, {@code GET /api/products/**}, health: anyone</li>
  *   <li>{@code /api/orders/**}: logged-in CUSTOMER or ADMIN (ownership is checked in OrderService)</li>
  *   <li>{@code /api/admin/**}: ADMIN</li>
  *   <li>{@code /api/jobs/**}: trusted services only, via {@link ServiceTokenFilter}</li>
@@ -52,6 +52,7 @@ class SecurityConfiguration {
                         .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/error").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/products", "/api/products/**").permitAll()
                         .requestMatchers("/api/admin/**").hasRole(Role.ADMIN.name())
                         .requestMatchers("/api/jobs", "/api/jobs/**").hasRole(SERVICE_ROLE)
                         .requestMatchers("/api/orders", "/api/orders/**")
